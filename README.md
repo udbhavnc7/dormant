@@ -37,6 +37,8 @@ install -m 755 dormant "$HOME/.local/bin/dormant"
 
 For macOS Apple Silicon, use the `macos-arm64` archive. macOS currently provides inspection, Git audit and all visual themes; native APFS mutation guards are not implemented. If the OS blocks an unsigned download, review the source and checksum and use your OS's normal approval flow; no security-setting bypass is part of installation.
 
+If your project is on a different drive from DORMANT state, set `DORMANT_DATA_DIR` to a private directory on that drive, outside all registered projects, before registration. Cross-volume copying is intentionally refused.
+
 Node.js and npm are needed **only** for restoration rehearsal and regeneration, not for launching DORMANT, scanning, sleeping or directly waking a snapshot. Windows restoration uses a standard Node distribution with `node_modules/npm/bin/npm-cli.js` beside `node.exe` and never invokes a command shell. Reclamation is refused unless rehearsal reproduces the exact saved tree.
 
 
@@ -66,7 +68,7 @@ Mutations require an interactive review. Reclaim requires typing the full projec
 | macOS | Registration, inspection, Git audit, themes and terminal UI; mutations visibly unavailable |
 | Other filesystems, workspaces, local dependencies, private registries | Inspection or explicit refusal |
 
-Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Windows uses pinned ancestor handles, NTFS file identities, no-follow reparse checks, exclusive writer sharing and handle-based non-replacing rename/deletion. State uses an explicit current-user-only Windows DACL. Junctions, cloud placeholders, alternate streams, hard links, removable/network drives and other filesystems are refused. Windows lacks an unprivileged directory fsync equivalent: journal reconciliation is required after an interrupted operation, and sudden power-loss durability is not guaranteed. Existing registrations made by v0.1.0 on Windows use a different identity format; inspect any existing state, then register in a fresh state root rather than editing the database. Native macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
+Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Windows uses pinned ancestor handles, NTFS file identities, no-follow reparse checks, exclusive writer sharing and handle-based non-replacing rename/deletion. State uses an explicit Windows DACL allowing the current user and, where retained by the OS, privileged SYSTEM/Administrators (ordinary other users are refused). Junctions, cloud placeholders, alternate streams, hard links, removable/network drives and other filesystems are refused. Windows lacks an unprivileged directory fsync equivalent: journal reconciliation is required after an interrupted operation, and sudden power-loss durability is not guaranteed. Existing registrations made by v0.1.0 on Windows use a different identity format; inspect any existing state, then register in a fresh state root rather than editing the database. Native macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
 
 ## Terminal controls
 

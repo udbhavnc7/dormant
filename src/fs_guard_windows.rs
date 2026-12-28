@@ -489,6 +489,7 @@ impl Dir {
         single(OsStr::new(name))?;
         let f = Arc::new(opened(&self.path.join(name), directory, 0x00130089)?);
         let info = information(&f)?;
+        no_streams(&f)?;
         if expected.is_some_and(|i| id(&info) != i) {
             bail!("Delete identity changed");
         }
@@ -538,12 +539,23 @@ fn unchanged(a: &Info, b: &Info) -> Result<()> {
 fn no_streams(f: &File) -> Result<()> {
     let mut buf = vec![0u64; 8192];
     unsafe {
-        win(GetFileInformationByHandleEx(
+        let directory = information(f)?.attributes & 0x10 != 0;
+        let result = GetFileInformationByHandleEx(
             f.as_raw_handle(),
             7,
             buf.as_mut_ptr().cast(),
             (buf.len() * 8) as u32,
-        ))?;
+        );
+        if result == 0 {
+            let error = std::io::Error::last_os_error();
+            if directory && error.raw_os_error() == Some(38) {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        if directory {
+            bail!("Directory data streams are unsupported");
+        }
         let p = buf.as_ptr().cast::<u8>();
         let next = *p.cast::<u32>();
         let len = *p.add(4).cast::<u32>() as usize;
@@ -577,6 +589,7 @@ pub fn tree(root: &Dir) -> Result<Tree> {
             bail!("Depth limit exceeded");
         }
         let before = information(&d.file)?;
+        no_streams(&d.file)?;
         for (name, directory) in d.entries()? {
             if crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
                 bail!("Inventory cancelled");

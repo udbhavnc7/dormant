@@ -22,6 +22,8 @@ jobs:
         if: matrix.os != 'macos-latest'
         run: cargo run --example npm_roundtrip -- --allow-network
       - run: cargo build --locked --release
+      - name: Package portable download
+        run: python scripts/package_release.py
       - name: Terminal performance and teardown
         if: matrix.os == 'ubuntu-latest'
         run: python scripts/terminal_check.py target/release/dormant --seconds 60 --report performance.json
@@ -34,6 +36,7 @@ jobs:
           name: dormant-${{ matrix.os }}
           path: |
             Cargo.lock
+            dist/*
             target/release/dormant
             target/release/dormant.exe
             performance.json

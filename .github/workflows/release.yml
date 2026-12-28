@@ -6,8 +6,8 @@ on:
         description: Existing release tag (for example v0.2.0-beta.1)
         required: true
         type: string
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -34,12 +34,12 @@ jobs:
       - run: cargo build --locked --release
       - name: Package native download
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
         run: python scripts/package_release.py --version "$env:RELEASE_TAG"
         if: runner.os == 'Windows'
       - name: Package Unix download
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
         run: python3 scripts/package_release.py --version "$RELEASE_TAG"
         if: runner.os != 'Windows'
       - uses: actions/upload-artifact@v4
@@ -62,7 +62,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
         run: |
           cat dist/*.sha256 > dist/SHA256SUMS
-          gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --verify-tag --prerelease --title "DORMANT $RELEASE_TAG" --notes "Native terminal builds. Windows: local NTFS lifecycle backend. Linux: local ext4/tmpfs lifecycle backend. macOS: inspection and themes. Node.js/npm are needed only for restoration rehearsal and regeneration. See README for filesystem restrictions and checksums."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS
+          else
+            gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --verify-tag --prerelease --title "DORMANT $RELEASE_TAG" --notes "Native builds for Windows local NTFS, Linux ext4/tmpfs, and macOS inspection. See README for installation, restrictions and checksums."
+          fi

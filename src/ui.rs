@@ -27,7 +27,6 @@ use std::{
 #[derive(Clone, Copy)]
 struct Palette {
     bg: Color,
-    bark: Color,
     accent: Color,
     text: Color,
     muted: Color,
@@ -37,7 +36,6 @@ fn palette(theme: &str, contrast: bool) -> Palette {
     if std::env::var_os("NO_COLOR").is_some() {
         return Palette {
             bg: Color::Reset,
-            bark: Color::Reset,
             accent: Color::Reset,
             text: Color::Reset,
             muted: Color::Reset,
@@ -47,7 +45,6 @@ fn palette(theme: &str, contrast: bool) -> Palette {
     if theme == "yuki" {
         Palette {
             bg: Color::Rgb(12, 20, 32),
-            bark: Color::Rgb(128, 157, 178),
             accent: Color::Rgb(212, 232, 242),
             text: Color::Rgb(231, 239, 245),
             muted: if contrast {
@@ -60,7 +57,6 @@ fn palette(theme: &str, contrast: bool) -> Palette {
     } else {
         Palette {
             bg: Color::Rgb(16, 15, 20),
-            bark: Color::Rgb(152, 123, 120),
             accent: Color::Rgb(242, 181, 200),
             text: Color::Rgb(237, 228, 231),
             muted: if contrast {
@@ -75,173 +71,15 @@ fn palette(theme: &str, contrast: bool) -> Palette {
 
 // Scene is pure: same viewport, seed, timestamp and appearance produce the same cells.
 pub fn draw_scene(area: Rect, time: f64, appearance: &Appearance, buffer: &mut Buffer) {
-    if area.width < 3 || area.height < 3 {
-        return;
-    }
-    let p = palette(&appearance.theme, appearance.high_contrast);
-    let t = if appearance.motion == "full" {
-        time
-    } else {
-        0.0
-    };
-    let w = area.width.saturating_sub(2) as f64;
-    let h = area.height.saturating_sub(2) as f64;
-    let ascii = appearance.glyphs == "ascii";
-    fn put(buffer: &mut Buffer, area: Rect, x: f64, y: f64, glyph: &str, color: Color) {
-        let x = x.round() as i32;
-        let y = y.round() as i32;
-        if x >= 0 && y >= 0 && x < area.width.saturating_sub(1) as i32 && y < area.height as i32 {
-            buffer[(area.x + x as u16, area.y + y as u16)]
-                .set_symbol(glyph)
-                .set_fg(color);
-        }
-    }
-    struct Branch {
-        x: f64,
-        y: f64,
-        length: f64,
-        angle: f64,
-        depth: u8,
-        seed: u64,
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn branch(
-        b: Branch,
-        w: f64,
-        h: f64,
-        t: f64,
-        ascii: bool,
-        p: Palette,
-        area: Rect,
-        buffer: &mut Buffer,
-        tips: &mut Vec<(f64, f64)>,
-    ) {
-        let bend = (t * 0.35 + b.seed as f64 * 0.2).sin() * 0.035 * (7 - b.depth) as f64;
-        let a = b.angle + bend;
-        let end_x = b.x + a.cos() * b.length;
-        let end_y = b.y + a.sin() * b.length * 0.53;
-        let steps = (b.length * 2.0).ceil() as usize;
-        for i in 0..=steps {
-            let k = i as f64 / steps.max(1) as f64;
-            let x = b.x + (end_x - b.x) * k + (k * std::f64::consts::PI).sin() * 0.4;
-            let y = b.y + (end_y - b.y) * k;
-            put(
-                buffer,
-                area,
-                x,
-                y,
-                if ascii {
-                    if a.cos().abs() < 0.25 {
-                        "|"
-                    } else if a.cos() > 0.0 {
-                        "/"
-                    } else {
-                        "\\"
-                    }
-                } else {
-                    "⠒"
-                },
-                p.bark,
-            );
-            if b.depth >= 5 {
-                put(
-                    buffer,
-                    area,
-                    x + 0.5,
-                    y,
-                    if ascii { "|" } else { "⢸" },
-                    p.bark,
-                );
-            }
-        }
-        if b.depth == 0 {
-            tips.push((end_x, end_y));
-            for i in 0..7 {
-                let phase = (b.seed.wrapping_mul(31).wrapping_add(i * 17) % 100) as f64 / 100.0;
-                put(
-                    buffer,
-                    area,
-                    end_x + (phase * 19.0).sin() * 2.0,
-                    end_y + (phase * 13.0).cos(),
-                    if ascii { "*" } else { "⠿" },
-                    p.accent,
-                );
-            }
-        } else {
-            let ratio = 0.62 + (b.seed % 13) as f64 * 0.01;
-            for (i, delta) in [-0.48, 0.43].into_iter().enumerate() {
-                branch(
-                    Branch {
-                        x: end_x,
-                        y: end_y,
-                        length: b.length * ratio,
-                        angle: a + delta,
-                        depth: b.depth - 1,
-                        seed: b.seed.wrapping_mul(17).wrapping_add(i as u64 + 3),
-                    },
-                    w,
-                    h,
-                    t,
-                    ascii,
-                    p,
-                    area,
-                    buffer,
-                    tips,
-                );
-            }
-        }
-        let _ = (w, h);
-    }
-    let mut tips = Vec::new();
-    branch(
-        Branch {
-            x: w * 0.37,
-            y: h * 0.86,
-            length: w * 0.27,
-            angle: -1.72,
-            depth: 6,
-            seed: appearance.seed,
-        },
-        w,
-        h,
-        t,
-        ascii,
-        p,
+    use crate::scenes::Scene;
+    crate::scenes::ThemeScene(appearance).draw(
         area,
+        time,
+        appearance.seed,
+        crate::scenes::Signals::default(),
         buffer,
-        &mut tips,
     );
-    for i in 0..w as usize {
-        let x = i as f64;
-        let y = h * 0.9 + (x / w * std::f64::consts::PI * 2.0).sin() * 0.45;
-        put(buffer, area, x, y, if ascii { "_" } else { "⠤" }, p.bark);
-    }
-    if appearance.motion == "full" && !tips.is_empty() {
-        for n in 0..22 {
-            let start = tips[(n * 7) % tips.len()];
-            let age = (t * 0.23 + n as f64 * 0.37) % 1.0;
-            let x = start.0 + age * w * 0.16 + (t * 0.7 + n as f64).sin() * age * 2.0;
-            let y = start.1 + age * h * 0.6;
-            if y < h * 0.91 {
-                put(
-                    buffer,
-                    area,
-                    x,
-                    y,
-                    if ascii {
-                        "."
-                    } else if appearance.theme == "yuki" {
-                        "·"
-                    } else {
-                        ["⠁", "⠂", "⠄", "⠈"][(t * 2.0 + n as f64) as usize % 4]
-                    },
-                    p.accent,
-                );
-            }
-        }
-    }
 }
-
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -251,7 +89,7 @@ impl Drop for Guard {
 }
 enum WorkerEvent {
     Scanned(Vec<Scan>),
-    Reviewed(std::result::Result<crate::lifecycle::Plan, String>),
+    Reviewed(Box<std::result::Result<crate::lifecycle::Plan, String>>),
     Finished(
         std::result::Result<crate::lifecycle::Receipt, String>,
         Vec<Project>,
@@ -318,7 +156,7 @@ impl App {
             let result = Store::at(home)
                 .and_then(|s| crate::lifecycle::review(&s, &id, &kind))
                 .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(WorkerEvent::Reviewed(result));
+            let _ = tx.send(WorkerEvent::Reviewed(Box::new(result)));
         });
     }
     fn start_operation(&mut self, store: &Store) {
@@ -364,7 +202,7 @@ impl App {
             }
             Some(Ok(WorkerEvent::Reviewed(result))) => {
                 self.job = None;
-                match result {
+                match *result {
                     Ok(plan) => {
                         self.plan = Some(plan);
                         self.status = "Review ready · Enter confirms · Esc cancels".into();

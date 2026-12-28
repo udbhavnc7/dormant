@@ -3,6 +3,7 @@ pub mod fs_guard;
 pub mod lifecycle;
 pub mod model;
 pub mod scan;
+pub mod scenes;
 pub mod store;
 pub mod ui;
 

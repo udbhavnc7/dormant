@@ -13,7 +13,7 @@ use std::{
 #[derive(Parser)]
 #[command(version, about = "Let a project rest. Keep the work that matters.")]
 struct Cli {
-    #[arg(long, global=true, value_parser=["sakura", "yuki"])]
+    #[arg(long, global=true, value_parser=["sakura", "momiji", "yuki", "bamboo", "moonlight", "shrine", "mountains", "lanterns"])]
     theme: Option<String>,
     #[arg(long, global = true)]
     no_splash: bool,
@@ -60,11 +60,11 @@ enum Cmd {
 enum ThemeAction {
     List,
     Set {
-        #[arg(value_parser=["sakura", "yuki"])]
+        #[arg(value_parser=["sakura", "momiji", "yuki", "bamboo", "moonlight", "shrine", "mountains", "lanterns"])]
         id: String,
     },
     Preview {
-        #[arg(value_parser=["sakura", "yuki"])]
+        #[arg(value_parser=["sakura", "momiji", "yuki", "bamboo", "moonlight", "shrine", "mountains", "lanterns"])]
         id: String,
     },
 }

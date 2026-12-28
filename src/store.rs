@@ -114,6 +114,8 @@ impl Store {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    #[serde(skip)]
+    pub no_color: bool,
     pub version: u8,
     pub theme: String,
     pub splash: String,
@@ -127,6 +129,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            no_color: false,
             version: 1,
             theme: "sakura".into(),
             splash: "first-launch".into(),
@@ -165,7 +168,8 @@ impl Config {
         };
         let (appearance, warning) = match original.as_deref().map(toml::from_str::<Appearance>) {
             Some(Ok(mut a)) => {
-                let warning = if !["sakura", "yuki"].contains(&a.theme.as_str()) {
+                a.fps = a.fps.clamp(1, 24);
+                let warning = if !crate::scenes::IDS.contains(&a.theme.as_str()) {
                     a.theme = "sakura".into();
                     Some("Saved theme unavailable; using Sakura for this session".into())
                 } else {
@@ -187,8 +191,15 @@ impl Config {
         })
     }
     pub fn save(&mut self) -> Result<()> {
-        let current = fs::read_to_string(&self.path).ok();
-        if current != self.original {
+        fn current(path: &Path) -> Result<Option<String>> {
+            match fs::read_to_string(path) {
+                Ok(s) => Ok(Some(s)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        }
+        let observed = current(&self.path)?;
+        if observed != self.original {
             bail!("Config changed in another process; choice is session only");
         }
         let mut value = if let Some(s) = &self.original {
@@ -207,26 +218,31 @@ impl Config {
         let text = toml::to_string_pretty(&value)?;
         let parent = self.path.parent().context("No config parent")?;
         fs::create_dir_all(parent)?;
-        let temp = parent.join(format!(".appearance-{}.toml", uuid::Uuid::new_v4()));
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
+        use fs2::FileExt;
+        let lock = fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        // Windows rename cannot atomically replace an existing destination through std.
-        #[cfg(windows)]
-        if self.path.exists() {
-            let _ = fs::remove_file(&temp);
-            bail!("Atomic config replacement unavailable on Windows; Session only");
-        }
-        if fs::read_to_string(&self.path).ok() != self.original {
-            let _ = fs::remove_file(&temp);
+            .create(true)
+            .truncate(false)
+            .open(parent.join(".appearance.lock"))?;
+        lock.try_lock_exclusive()
+            .context("Appearance is being saved in another process")?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        use std::io::Write;
+        temp.write_all(text.as_bytes())?;
+        temp.as_file().sync_all()?;
+        if current(&self.path)? != self.original {
             bail!("Concurrent config edit; Session only");
         }
-        fs::rename(&temp, &self.path)?;
+        temp.persist(&self.path)?;
         self.original = Some(text);
         Ok(())
+    }
+    pub fn saved_theme(&self) -> String {
+        self.original
+            .as_deref()
+            .and_then(|s| toml::from_str::<Appearance>(s).ok())
+            .map(|a| a.theme)
+            .unwrap_or_else(|| "sakura".into())
     }
 }

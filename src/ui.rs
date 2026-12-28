@@ -32,8 +32,8 @@ struct Palette {
     muted: Color,
     warning: Color,
 }
-fn palette(theme: &str, contrast: bool) -> Palette {
-    if std::env::var_os("NO_COLOR").is_some() {
+fn palette(theme: &str, contrast: bool, no_color: bool) -> Palette {
+    if no_color {
         return Palette {
             bg: Color::Reset,
             accent: Color::Reset,
@@ -55,9 +55,18 @@ fn palette(theme: &str, contrast: bool) -> Palette {
             warning: Color::Rgb(241, 188, 117),
         }
     } else {
+        let (bg, accent) = match theme {
+            "momiji" => (Color::Rgb(24, 18, 14), Color::Rgb(234, 154, 76)),
+            "bamboo" => (Color::Rgb(10, 22, 17), Color::Rgb(166, 205, 150)),
+            "moonlight" => (Color::Rgb(14, 14, 24), Color::Rgb(223, 224, 232)),
+            "shrine" => (Color::Rgb(23, 15, 17), Color::Rgb(237, 185, 129)),
+            "mountains" => (Color::Rgb(12, 16, 34), Color::Rgb(163, 176, 216)),
+            "lanterns" => (Color::Rgb(24, 18, 24), Color::Rgb(244, 187, 112)),
+            _ => (Color::Rgb(16, 15, 20), Color::Rgb(242, 181, 200)),
+        };
         Palette {
-            bg: Color::Rgb(16, 15, 20),
-            accent: Color::Rgb(242, 181, 200),
+            bg,
+            accent,
             text: Color::Rgb(237, 228, 231),
             muted: if contrast {
                 Color::White
@@ -84,7 +93,12 @@ struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            crossterm::cursor::Show,
+            event::DisableFocusChange
+        );
     }
 }
 enum WorkerEvent {
@@ -95,6 +109,7 @@ enum WorkerEvent {
         Vec<Project>,
     ),
 }
+#[derive(Default)]
 struct App {
     projects: Vec<Project>,
     reports: Vec<Scan>,
@@ -115,6 +130,16 @@ struct App {
     review_error: Option<String>,
     cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     exiting: bool,
+    theme_query: String,
+    theme_input: bool,
+    saved_theme: String,
+    splash: Option<Instant>,
+    pause_time: f64,
+    focused: bool,
+    log: Vec<String>,
+    celebration: Option<Instant>,
+    confirmation: String,
+    review_scroll: u16,
 }
 impl App {
     fn start_scan(&mut self) {
@@ -151,6 +176,8 @@ impl App {
         self.review = true;
         self.plan = None;
         self.review_error = None;
+        self.confirmation.clear();
+        self.review_scroll = 0;
         self.status = format!("Preparing {kind} review; no files will move before confirmation");
         thread::spawn(move || {
             let result = Store::at(home)
@@ -166,6 +193,7 @@ impl App {
         let home = store.home.clone();
         let cancel = self.cancellation.clone();
         cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::npm::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = sync_channel(1);
         self.job = Some(rx);
         self.review = false;
@@ -219,12 +247,16 @@ impl App {
                     self.projects = projects;
                 }
                 self.status = match result {
-                    Ok(r) => format!(
-                        "{} · snapshot {} · {} B freed",
-                        r.state, r.snapshot, r.freed_bytes
-                    ),
+                    Ok(r) => {
+                        self.celebration = Some(Instant::now());
+                        format!(
+                            "{} · snapshot {} · {} B freed",
+                            r.state, r.snapshot, r.freed_bytes
+                        )
+                    }
                     Err(e) => e,
                 };
+                self.log.push(self.status.clone());
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.job = None;
@@ -262,6 +294,12 @@ pub fn run(
         bail!("Interactive display needs a terminal; use scan --json");
     }
     let projects = store.projects()?;
+    config.appearance.no_color = std::env::var_os("NO_COLOR").is_some();
+    let splash_file = store.home.join("splash-complete");
+    let play_splash = !ambient
+        && config.appearance.motion == "full"
+        && config.appearance.splash != "never"
+        && (config.appearance.splash == "always" || !splash_file.exists());
     let selected = project
         .and_then(|s| store.resolve(&s).ok())
         .and_then(|p| projects.iter().position(|x| x.id == p.id))
@@ -286,14 +324,29 @@ pub fn run(
         review_error: None,
         cancellation: Default::default(),
         exiting: false,
+        theme_query: String::new(),
+        theme_input: false,
+        saved_theme: config.saved_theme(),
+        splash: play_splash.then(Instant::now),
+        pause_time: 0.0,
+        focused: true,
+        log: vec![],
+        celebration: None,
+        confirmation: String::new(),
+        review_scroll: 0,
     };
     enable_raw_mode()?;
     let _guard = Guard;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, event::EnableFocusChange)?;
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            crossterm::cursor::Show,
+            event::DisableFocusChange
+        );
         previous(info);
     }));
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
@@ -301,25 +354,41 @@ pub fn run(
     let start = Instant::now();
     loop {
         app.poll();
+        if app.splash.is_some_and(|s| s.elapsed().as_secs_f64() >= 2.2) {
+            app.splash = None;
+            let _ = std::fs::write(&splash_file, b"1");
+        }
         if app.exiting && app.job.is_none() {
             break;
         }
-        let time = if app.paused {
-            0.0
+        let time = if app.paused || !app.focused {
+            app.pause_time
         } else {
             start.elapsed().as_secs_f64()
         };
         terminal.draw(|frame| draw(frame, &app, &config.appearance, time))?;
-        let delay = if config.appearance.motion == "full" && !app.paused {
-            Duration::from_millis(42)
+        let delay = if config.appearance.motion == "full" && !app.paused && app.focused {
+            Duration::from_millis(1000 / config.appearance.fps.clamp(1, 24) as u64)
         } else {
             Duration::from_millis(150)
         };
         if !event::poll(delay)? {
             continue;
         }
-        if let Event::Key(key) = event::read()? {
+        let event = event::read()?;
+        if matches!(event, Event::FocusLost) {
+            app.focused = false;
+            app.pause_time = start.elapsed().as_secs_f64();
+        }
+        if matches!(event, Event::FocusGained) {
+            app.focused = true;
+        }
+        if let Event::Key(key) = event {
             if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            if app.splash.take().is_some() {
+                let _ = std::fs::write(&splash_file, b"1");
                 continue;
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -327,6 +396,7 @@ pub fn run(
                     app.exiting = true;
                     app.cancellation
                         .store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::npm::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                     app.status = "Finishing safe cleanup before exit…".into();
                     continue;
                 } else {
@@ -334,6 +404,17 @@ pub fn run(
                 }
             }
             if app.picker {
+                if app.theme_input {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Enter => app.theme_input = false,
+                        KeyCode::Backspace => {
+                            app.theme_query.pop();
+                        }
+                        KeyCode::Char(c) => app.theme_query.push(c),
+                        _ => {}
+                    }
+                    continue;
+                }
                 match key.code {
                     KeyCode::Esc => {
                         config.appearance = app.prior.clone();
@@ -342,18 +423,26 @@ pub fn run(
                     KeyCode::Enter => {
                         app.picker = false;
                         app.status = match config.save() {
-                            Ok(()) => "✓ Saved".into(),
+                            Ok(()) => {
+                                app.saved_theme = config.appearance.theme.clone();
+                                "✓ Saved".into()
+                            }
                             Err(e) => format!("Session only · {e}"),
                         };
                     }
-                    KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
-                        config.appearance.theme = if config.appearance.theme == "sakura" {
-                            "yuki"
-                        } else {
-                            "sakura"
-                        }
-                        .into();
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        config.appearance.theme =
+                            crate::scenes::next(&config.appearance.theme, -1, &app.theme_query)
                     }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        config.appearance.theme =
+                            crate::scenes::next(&config.appearance.theme, 1, &app.theme_query)
+                    }
+                    KeyCode::Char('/') => app.theme_input = true,
+                    KeyCode::Char('b') => {
+                        app.splash = Some(Instant::now());
+                    }
+                    KeyCode::Char('o') => config.appearance.motion = "off".into(),
                     KeyCode::Char('r') => {
                         config.appearance.motion = if config.appearance.motion == "full" {
                             "reduced"
@@ -404,7 +493,11 @@ pub fn run(
                         app.plan = None;
                     }
                     KeyCode::Enter => {
-                        if app.job.is_none() && app.plan.is_some() {
+                        if app.job.is_none()
+                            && app.plan.as_ref().is_some_and(|p| {
+                                p.kind != "reclaim" || app.confirmation == p.project.id
+                            })
+                        {
                             app.start_operation(store);
                         } else if app.review_error.is_some() {
                             app.review = false;
@@ -413,6 +506,18 @@ pub fn run(
                     KeyCode::Char('t') => {
                         app.prior = config.appearance.clone();
                         app.picker = true;
+                    }
+                    KeyCode::Down => app.review_scroll = app.review_scroll.saturating_add(1),
+                    KeyCode::Up => app.review_scroll = app.review_scroll.saturating_sub(1),
+                    KeyCode::Backspace => {
+                        app.confirmation.pop();
+                    }
+                    KeyCode::Char(c) => {
+                        if app.plan.as_ref().is_some_and(|p| p.kind == "reclaim")
+                            && app.confirmation.len() < 64
+                        {
+                            app.confirmation.push(c);
+                        }
                     }
                     _ => {}
                 }
@@ -424,6 +529,7 @@ pub fn run(
                         app.exiting = true;
                         app.cancellation
                             .store(true, std::sync::atomic::Ordering::Relaxed);
+                        crate::npm::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                         app.status = "Finishing safe cleanup before exit…".into();
                     } else {
                         break;
@@ -439,7 +545,12 @@ pub fn run(
                     app.picker = true;
                 }
                 KeyCode::Char('a') => app.ambient = !app.ambient,
-                KeyCode::Char('p') => app.paused = !app.paused,
+                KeyCode::Char('p') => {
+                    if !app.paused {
+                        app.pause_time = start.elapsed().as_secs_f64();
+                    }
+                    app.paused = !app.paused;
+                }
                 KeyCode::Char('?') => app.help = true,
                 KeyCode::Char('/') => app.searching = true,
                 KeyCode::Char('r') => app.start_scan(),
@@ -452,6 +563,8 @@ pub fn run(
                 KeyCode::Enter | KeyCode::Char('i') => app.page = 0,
                 KeyCode::Char('s') => app.start_review(store, "sleep"),
                 KeyCode::Char('w') => app.start_review(store, "wake"),
+                KeyCode::Char('e') => app.start_review(store, "rehearse"),
+                KeyCode::Char('d') => app.start_review(store, "reclaim"),
                 _ => {}
             }
         }
@@ -461,11 +574,35 @@ pub fn run(
 
 fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
     let area = frame.area();
-    let p = palette(&a.theme, a.high_contrast);
+    let p = palette(&a.theme, a.high_contrast, a.no_color);
     frame.render_widget(
         Block::default().style(Style::default().bg(p.bg).fg(p.text)),
         area,
     );
+    if let Some(started) = app.splash {
+        use crate::scenes::Scene;
+        let elapsed = started.elapsed().as_secs_f64();
+        crate::scenes::ThemeScene(a).draw(
+            area,
+            elapsed,
+            a.seed,
+            crate::scenes::Signals {
+                growth: (elapsed / 1.7).clamp(0.0, 1.0),
+                ..Default::default()
+            },
+            frame.buffer_mut(),
+        );
+        if elapsed > 1.5 {
+            let name = Rect::new(area.x, area.y + area.height / 2, area.width, 3);
+            frame.render_widget(
+                Paragraph::new("D O R M A N T\nLet a project rest.")
+                    .centered()
+                    .style(Style::default().fg(p.text)),
+                name,
+            );
+        }
+        return;
+    }
     if area.width < 40 || area.height < 12 {
         frame.render_widget(
             Paragraph::new("DORMANT\nEnlarge terminal to 56 × 20.\nq quit · t themes"),
@@ -510,10 +647,35 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
                 .split(layout[1])[0]
         };
-        draw_scene(art, time, a, frame.buffer_mut());
+        use crate::scenes::Scene;
+        let sleeping = !app.projects.is_empty()
+            && app
+                .projects
+                .iter()
+                .all(|p| ["sleeping", "rehearsed", "regenerable"].contains(&p.state.as_str()));
+        let celebration = app
+            .celebration
+            .map(|at| at.elapsed().as_secs_f64())
+            .filter(|age| *age < 2.0)
+            .unwrap_or(0.0);
+        crate::scenes::ThemeScene(a).draw(
+            art,
+            time,
+            a.seed,
+            crate::scenes::Signals {
+                all_sleeping: sleeping,
+                celebration,
+                ..Default::default()
+            },
+            frame.buffer_mut(),
+        );
         let caption = Rect::new(art.x, art.y + art.height.saturating_sub(2), art.width, 2);
         frame.render_widget(
-            Paragraph::new(if a.theme == "yuki" {
+            Paragraph::new(if sleeping {
+                "Everything rests."
+            } else if app.projects.is_empty() {
+                "Add a project"
+            } else if a.theme == "yuki" {
                 "Snow on silver. Quiet, by design."
             } else {
                 "Let a project rest."
@@ -539,25 +701,39 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         layout[2],
     );
     if app.picker {
-        let modal = center(area, 62, 19);
+        let modal = center(area, 65, 25);
         frame.render_widget(Clear, modal);
-        let saved = &app.prior.theme;
-        let lines = vec![
+        let mut lines = vec![
             Line::styled(
                 "APPEARANCE",
                 Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
             ),
             Line::raw(""),
             Line::raw(format!(
-                "{}  Sakura     Cherry dusk {}",
-                if a.theme == "sakura" { "›" } else { " " },
-                if saved == "sakura" { "· Saved" } else { "" }
+                "/ Search: {}{}",
+                safe_text(&app.theme_query),
+                if app.theme_input { "_" } else { "" }
             )),
-            Line::raw(format!(
-                "{}  Yuki       Snow on silver {}",
-                if a.theme == "yuki" { "›" } else { " " },
-                if saved == "yuki" { "· Saved" } else { "" }
-            )),
+        ];
+        for (i, id) in crate::scenes::IDS.iter().enumerate() {
+            if format!("{} {}", id, crate::scenes::NAMES[i])
+                .to_lowercase()
+                .contains(&app.theme_query.to_lowercase())
+            {
+                lines.push(Line::raw(format!(
+                    "{} {:10}  {}  {}",
+                    if *id == a.theme { "›" } else { " " },
+                    id,
+                    crate::scenes::NAMES[i],
+                    if *id == app.saved_theme {
+                        "✓ Saved"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+        }
+        lines.extend(vec![
             Line::raw(""),
             Line::raw(format!("r  Motion          {}", a.motion)),
             Line::raw(format!("x  Glyphs          {}", a.glyphs)),
@@ -568,8 +744,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                 "↑ ↓ preview · Enter save · Esc cancel",
                 Style::default().fg(p.accent),
             ),
-            Line::raw("Your running scan continues behind this picker."),
-        ];
+            Line::raw("b replay splash · o motion off · / search"),
+            Line::raw("Running jobs continue behind this picker."),
+        ]);
         frame.render_widget(
             Paragraph::new(lines).block(
                 Block::bordered()
@@ -606,17 +783,39 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             )
         };
         frame.render_widget(
-            Paragraph::new(text).wrap(Wrap { trim: false }).block(
-                Block::bordered()
-                    .padding(ratatui::widgets::Padding::uniform(1))
-                    .style(Style::default().bg(p.bg).fg(p.warning)),
-            ),
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .scroll((app.review_scroll, 0))
+                .block(
+                    Block::bordered()
+                        .padding(ratatui::widgets::Padding::uniform(1))
+                        .style(Style::default().bg(p.bg).fg(p.warning)),
+                ),
             modal,
+        );
+        let footer = Rect::new(
+            modal.x + 1,
+            modal.y + modal.height.saturating_sub(3),
+            modal.width.saturating_sub(2),
+            2,
+        );
+        let keys = if app.plan.as_ref().is_some_and(|p| p.kind == "reclaim") {
+            format!(
+                "Type {}\n{}  Enter / Esc",
+                app.plan.as_ref().unwrap().project.id,
+                safe_text(&app.confirmation)
+            )
+        } else {
+            "Enter confirm / return · Up/Down scroll\nEsc cancel · t themes".into()
+        };
+        frame.render_widget(
+            Paragraph::new(keys).style(Style::default().bg(p.bg).fg(p.warning)),
+            footer,
         );
     } else if app.help {
         let modal = center(area, 65, 21);
         frame.render_widget(Clear, modal);
-        frame.render_widget(Paragraph::new("KEYS\n\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            open unavailable-action review\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       exit\n\nAdd projects from the CLI: dormant add <path>\nScans run off the render thread.\nProject content is never modified by this build.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
+        frame.render_widget(Paragraph::new("KEYS\n\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            review sleep / wake\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       safe exit / cancel job\n\nAdd projects: dormant add <path>\nRecovery: dormant recover\nMutations require review and platform support.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
     }
 }
 fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
@@ -667,11 +866,25 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
         chunks[1],
     );
     if app.page == 1 {
-        frame.render_widget(Paragraph::new("STORAGE\n\nSleep moves generated files to quarantine.\nIt frees zero bytes.\n\nReclaim requires a successful restoration rehearsal.\nReclaim is unavailable in this build.\n\nAllocated size: unknown\nShared caches: excluded\nNo project files have been moved or removed.").wrap(Wrap{trim:false}),chunks[2]);
+        frame.render_widget(Paragraph::new("STORAGE\n\nSleep moves generated files to quarantine.\nIt frees zero bytes.\n\nReclaim requires a successful restoration rehearsal and a separate irreversible confirmation.\n\nAllocated size: unknown\nShared caches: excluded\n\nUse dormant inspect <project> for snapshot evidence.").wrap(Wrap{trim:false}),chunks[2]);
         return;
     }
     if app.page == 2 {
-        frame.render_widget(Paragraph::new(format!("ACTIVITY\n\n{}\n\nNo mutations have been performed.\n\nRead-only scans do not create lifecycle receipts.\nUse dormant history for durable operation records.",app.status)).wrap(Wrap{trim:false}),chunks[2]);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "ACTIVITY\n\n{}\n\n{}\n\nUse dormant history for durable operation records.",
+                app.status,
+                app.log
+                    .iter()
+                    .rev()
+                    .take(12)
+                    .map(|s| safe_text(s))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ))
+            .wrap(Wrap { trim: false }),
+            chunks[2],
+        );
         return;
     }
     if app.projects.is_empty() {
@@ -738,7 +951,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
             for w in &report.warnings {
                 text.push_str(&format!("• {}\n", safe_text(w)));
             }
-            text.push_str("\nPROTECTED\nSource · lockfile · secrets · Git · all other paths\n\ns  review unavailable sleep action");
+            text.push_str("\nPROTECTED\nSource · lockfile · secrets · Git · all other paths\n\ns sleep · w wake · e rehearse · d reclaim review");
         } else {
             text.push_str("Awaiting read-only inspection…");
         }

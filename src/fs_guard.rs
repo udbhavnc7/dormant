@@ -58,6 +58,15 @@ impl Dir {
     pub fn device(&self) -> Result<u64> {
         Ok(rfs::fstat(&self.fd)?.st_dev)
     }
+    pub fn local_filesystem(&self) -> Result<()> {
+        let kind = rfs::fstatfs(&self.fd)?.f_type as u64;
+        if ![0xef53, 0x01021994].contains(&kind) {
+            bail!(
+                "Filesystem is not in the validated ext4/tmpfs capability set; inspection remains available"
+            );
+        }
+        Ok(())
+    }
     pub fn private(&self) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let s = rfs::fstat(&self.fd)?;
@@ -99,6 +108,101 @@ impl Dir {
             Err(e) => Err(e.into()),
         }
     }
+    pub fn read_file(&self, name: &str) -> Result<Vec<u8>> {
+        single(Path::new(name))?;
+        let fd = rfs::openat(
+            &self.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let before = rfs::fstat(&fd)?;
+        if before.st_mode & 0o170000 != 0o100000
+            || before.st_nlink != 1
+            || before.st_size > 8 * 1024 * 1024
+        {
+            bail!("Unsafe or oversized manifest");
+        }
+        let mut f = fs::File::from(fd);
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes)?;
+        let after = rfs::fstat(&f)?;
+        if before.st_mtime != after.st_mtime
+            || before.st_mtime_nsec != after.st_mtime_nsec
+            || before.st_ctime != after.st_ctime
+            || before.st_ctime_nsec != after.st_ctime_nsec
+            || before.st_size != after.st_size
+        {
+            bail!("Manifest changed while reading");
+        }
+        Ok(bytes)
+    }
+    /// Only lifecycle code receives this deletion capability. No source path is accepted.
+    pub(crate) fn purge_modules(
+        &self,
+        expected: &str,
+        digest: &str,
+        checkpoint: &impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
+        self.private()?;
+        let candidate = self.child("node_modules")?;
+        let before = tree(&candidate)?;
+        if before.identity != expected || before.digest != digest {
+            bail!("Reclaim tree differs from the fresh rehearsal");
+        }
+        purge_contents(&candidate, candidate.device()?, checkpoint)?;
+        if self.child("node_modules")?.identity()? != expected {
+            bail!("Reclaim candidate was replaced");
+        }
+        rfs::unlinkat(&self.fd, "node_modules", AtFlags::REMOVEDIR)?;
+        self.sync()?;
+        Ok(())
+    }
+    pub(crate) fn discard_generated(&self, checkpoint: &impl Fn(&str) -> Result<()>) -> Result<()> {
+        self.private()?;
+        purge_contents(self, self.device()?, checkpoint)
+    }
+}
+fn purge_contents(dir: &Dir, device: u64, checkpoint: &impl Fn(&str) -> Result<()>) -> Result<()> {
+    let entries = fs::read_dir(dir.path())?.collect::<std::io::Result<Vec<_>>>()?;
+    for entry in entries {
+        checkpoint("unlink")?;
+        let name = entry.file_name();
+        single(Path::new(&name))?;
+        let before = rfs::statat(&dir.fd, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if before.st_dev != device {
+            bail!("Nested mount blocks removal");
+        }
+        let directory = before.st_mode & 0o170000 == 0o040000;
+        if directory {
+            let child = dir.child(&name)?;
+            if child.identity()? != format!("{}:{}", before.st_dev, before.st_ino) {
+                bail!("Directory changed before removal");
+            }
+            purge_contents(&child, device, checkpoint)?;
+        } else if before.st_mode & 0o170000 == 0o100000 {
+            if before.st_nlink != 1 {
+                bail!("Hard link blocks removal");
+            }
+        } else if before.st_mode & 0o170000 != 0o120000 {
+            bail!("Special file blocks removal");
+        }
+        let after = rfs::statat(&dir.fd, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if before.st_dev != after.st_dev || before.st_ino != after.st_ino {
+            bail!("Object replaced before removal");
+        }
+        rfs::unlinkat(
+            &dir.fd,
+            &name,
+            if directory {
+                AtFlags::REMOVEDIR
+            } else {
+                AtFlags::empty()
+            },
+        )?;
+    }
+    dir.sync()?;
+    Ok(())
 }
 fn single(path: &Path) -> Result<()> {
     let mut c = path.components();

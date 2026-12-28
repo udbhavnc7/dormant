@@ -50,6 +50,11 @@ impl Store {
         if self.home.starts_with(&root) || root.starts_with(&self.home) {
             bail!("Application state must stay outside registered projects");
         }
+        for p in self.projects()? {
+            if p.root != root && (p.root.starts_with(&root) || root.starts_with(&p.root)) {
+                bail!("Registered project roots cannot overlap; choose one explicit root");
+            }
+        }
         scan::manifests(&root).context("Not a supported single-package npm project")?;
         let identity = scan::identity(&root)?;
         let text = root

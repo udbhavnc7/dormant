@@ -1,7 +1,9 @@
+pub mod adapters;
 #[cfg(target_os = "linux")]
 pub mod fs_guard;
 pub mod lifecycle;
 pub mod model;
+pub mod npm;
 pub mod scan;
 pub mod scenes;
 pub mod store;

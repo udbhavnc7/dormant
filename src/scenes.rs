@@ -299,14 +299,33 @@ impl Scene for ThemeScene<'_> {
                         len: (w * 0.29).min(h * 0.27),
                         angle: -1.72,
                         depth: 6,
-                        seed,
+                        seed: seed.wrapping_add(match a.theme.as_str() {
+                            "momiji" => 127,
+                            "moonlight" => 19,
+                            _ => 0,
+                        }),
                     },
                     t,
                     bark,
                     accent,
                     &mut tips,
-                    signals.growth > 0.65,
+                    signals.growth > 0.65 && a.theme == "sakura",
                 );
+                if signals.growth > 0.65 {
+                    for (x, y) in &tips {
+                        match a.theme.as_str() {
+                            "momiji" => {
+                                for dx in [-3.0, 0.0, 3.0] {
+                                    c.line(*x, *y + 2.0, *x + dx, *y - 2.0, accent);
+                                }
+                            }
+                            "yuki" => {
+                                c.line(*x - 2.0, *y - 1.0, *x + 3.0, *y - 1.0, accent);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 for x in 0..c.w {
                     c.dot(x as f64, h * 0.9 + (x as f64 / w * 6.0).sin(), bark);
                 }

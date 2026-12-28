@@ -20,6 +20,8 @@ pub fn now() -> u64 {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub restore_stage: Option<String>,
     pub id: String,
     pub project_id: String,
     pub state: String,
@@ -44,6 +46,10 @@ pub struct Plan {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Receipt {
+    #[serde(default)]
+    pub measured_free_space_delta: Option<i64>,
+    #[serde(default)]
+    pub measurement_estimate: bool,
     pub schema: u8,
     pub project: String,
     pub snapshot: String,
@@ -71,10 +77,17 @@ pub fn private_path(store: &Store, snapshot: &Snapshot) -> Result<PathBuf> {
     {
         bail!("Invalid snapshot identifier");
     }
+    let directory = snapshot.restore_stage.as_deref().unwrap_or(&snapshot.id);
+    if directory.len() != 33
+        || !['s', 'r'].contains(&directory.chars().next().unwrap_or('!'))
+        || !directory[1..].bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        bail!("Invalid private directory identifier");
+    }
     Ok(store
         .home
         .join("vault")
-        .join(&snapshot.id)
+        .join(directory)
         .join("node_modules"))
 }
 pub fn save(
@@ -117,6 +130,7 @@ pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
             bail!("An active snapshot already exists; inspect recovery or wake");
         }
         Snapshot {
+            restore_stage: None,
             id: format!("s{}", uuid::Uuid::new_v4().simple()),
             project_id: project.id.clone(),
             state: "planned".into(),
@@ -128,34 +142,64 @@ pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
             bytes: report.logical_bytes.context("Size unknown")?,
             created: now(),
         }
-    } else if kind == "wake" {
+    } else if ["wake", "rehearse", "reclaim"].contains(&kind) {
         let s = active(store, &project.id)?.context("No active snapshot")?;
-        if !["sleeping", "rehearsed"].contains(&s.state.as_str()) {
+        if !["sleeping", "rehearsed", "regenerable"].contains(&s.state.as_str()) {
             bail!("Snapshot is {}; use recover before wake", s.state);
         }
         if s.manifest_digest != scan::manifests(&project.root)? {
             bail!("Lockfile or manifest changed; restore requires manual review");
         }
-        if project.root.join("node_modules").try_exists()? {
+        if kind == "wake" && project.root.join("node_modules").try_exists()? {
             bail!("Restore destination is occupied; nothing will be overwritten");
         }
-        if scan::fingerprint(&private_path(store, &s)?)?.0 != s.tree_digest {
+        if s.state != "regenerable"
+            && scan::fingerprint(&private_path(store, &s)?)?.0 != s.tree_digest
+        {
             bail!("Quarantined tree differs from the recorded snapshot");
+        }
+        if kind == "rehearse" || s.state == "regenerable" {
+            let _ = crate::npm::requirements(store, id)?;
+        }
+        if kind == "reclaim" {
+            let _ = crate::npm::reclaim_review(store, id)?;
         }
         s
     } else {
         bail!("Unsupported lifecycle action");
     };
     let quarantine = private_path(store, &snapshot)?;
+    let action = if kind == "wake" && snapshot.state == "regenerable" {
+        "regenerate"
+    } else {
+        kind
+    };
+    let mut warnings = report.warnings;
+    if ["rehearse", "regenerate"].contains(&action) {
+        warnings.push("NETWORK REQUIRED: npm ci --ignore-scripts --no-audit --no-fund in a fresh private staging directory. Temporary installation and cache need additional disk space. No project config, tokens, private registries or lifecycle scripts are used.".into());
+    }
+    if action == "reclaim" {
+        let proof = crate::npm::receipt(store, &snapshot)?;
+        warnings.push(format!(
+            "Snapshot {} · tree {} · rehearsal at {} · Node {} · npm {} · {}",
+            snapshot.id,
+            snapshot.tree_digest,
+            proof.verified_at,
+            proof.toolchain.node,
+            proof.toolchain.npm,
+            proof.toolchain.platform
+        ));
+        warnings.push("IRREVERSIBLE: permanently remove this exact quarantined snapshot. Future recovery requires network regeneration and matching tools. Local modifications will be lost. Type the full project ID to confirm.".into());
+    }
     Ok(Plan {
         schema: 1,
-        kind: kind.into(),
+        kind: action.into(),
         source: project.root.join("node_modules"),
         quarantine,
         project,
         snapshot,
         freed_bytes: 0,
-        warnings: report.warnings,
+        warnings,
     })
 }
 pub fn execute(store: &Store, plan: &Plan) -> Result<Receipt> {
@@ -166,6 +210,26 @@ pub fn execute_with_checkpoint(
     plan: &Plan,
     checkpoint: impl Fn(&str) -> Result<()>,
 ) -> Result<Receipt> {
+    checkpoint("reviewed")?;
+    match plan.kind.as_str() {
+        "reclaim" => return crate::npm::reclaim(store, &plan.project.id, &plan.snapshot.id),
+        "regenerate" => return crate::npm::regenerate(store, &plan.project.id, &plan.snapshot.id),
+        "rehearse" => {
+            let r = crate::npm::rehearse(store, &plan.project.id, &plan.snapshot.id)?;
+            return Ok(Receipt {
+                schema: 1,
+                project: plan.project.id.clone(),
+                snapshot: r.snapshot,
+                state: "rehearsed".into(),
+                logical_bytes: plan.snapshot.bytes,
+                freed_bytes: 0,
+                measured_free_space_delta: None,
+                measurement_estimate: false,
+                next: vec!["wake".into(), "reclaim".into()],
+            });
+        }
+        _ => {}
+    }
     #[cfg(target_os = "linux")]
     {
         native::execute(store, plan, checkpoint)
@@ -189,12 +253,16 @@ pub fn recovery(store: &Store, id: &str, commit: bool) -> Result<Receipt> {
 }
 
 #[cfg(target_os = "linux")]
-mod native {
+pub(crate) mod native {
     use super::*;
     use crate::fs_guard::{Dir, tree};
     use fs2::FileExt;
     use std::os::unix::fs::OpenOptionsExt;
     pub fn lock(store: &Store, id: &str) -> Result<fs::File> {
+        if id.len() != 33 || !id.starts_with('p') || !id[1..].bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            bail!("Invalid registered project identity");
+        }
         let home = Dir::open(&store.home)?;
         home.private()?;
         let path = store.home.join(format!("{id}.lock"));
@@ -228,13 +296,13 @@ mod native {
     }
     pub fn guard_root(project: &Project) -> Result<Dir> {
         let d = Dir::open(&project.root)?;
+        d.local_filesystem()?;
         if d.identity()? != project.identity {
             bail!("Root identity differs from registration");
         }
         Ok(d)
     }
-    fn writers(project: &Project) -> Result<()> {
-        let candidate = project.root.join("node_modules");
+    pub fn writers(project: &Project, candidate: &std::path::Path) -> Result<()> {
         for process in fs::read_dir("/proc")? {
             let process = process?;
             if !process
@@ -256,7 +324,7 @@ mod native {
             }
             if let Ok(fds) = fs::read_dir(process.path().join("fd")) {
                 for fd in fds.flatten() {
-                    if fs::read_link(fd.path()).is_ok_and(|p| p.starts_with(&candidate)) {
+                    if fs::read_link(fd.path()).is_ok_and(|p| p.starts_with(candidate)) {
                         let info =
                             fs::read_to_string(process.path().join("fdinfo").join(fd.file_name()))
                                 .unwrap_or_default();
@@ -291,7 +359,7 @@ mod native {
         if root.device()? != vault.device()? {
             bail!("Quarantine is on a different filesystem; no copy/delete fallback is permitted");
         }
-        writers(&plan.project)?;
+        writers(&plan.project, &plan.source)?;
         let mut s = plan.snapshot.clone();
         s.direction = plan.kind.clone();
         s.state = if plan.kind == "sleep" {
@@ -306,7 +374,7 @@ mod native {
             let target = if plan.kind == "sleep" {
                 vault.private_child(&s.id)?
             } else {
-                vault.child(&s.id)?
+                vault.child(s.restore_stage.as_deref().unwrap_or(&s.id))?
             };
             target.private()?;
             if let Some(expected) = &s.private_identity {
@@ -325,6 +393,7 @@ mod native {
             }
             if scan::manifests(&plan.project.root)? != s.manifest_digest
                 || guard_root(&plan.project)?.identity()? != root.identity()?
+                || self::vault(store)?.identity()? != vault.identity()?
             {
                 bail!("Project changed during review");
             }
@@ -359,13 +428,17 @@ mod native {
     }
     fn receipt(s: &Snapshot) -> Receipt {
         Receipt {
+            measured_free_space_delta: None,
+            measurement_estimate: false,
             schema: 1,
             project: s.project_id.clone(),
             snapshot: s.id.clone(),
             state: s.state.clone(),
             logical_bytes: s.bytes,
             freed_bytes: 0,
-            next: if s.state == "sleeping" {
+            next: if s.state == "regenerable" {
+                vec!["wake".into()]
+            } else if s.state == "sleeping" {
                 vec!["wake".into(), "rehearse".into()]
             } else {
                 vec!["sleep".into()]
@@ -376,17 +449,36 @@ mod native {
         let p = store.resolve(id)?;
         let _lock = lock(store, &p.id)?;
         let mut s = active(store, &p.id)?.context("No pending snapshot")?;
-        if !["moving", "restoring", "needs-recovery"].contains(&s.state.as_str()) {
+        if !["moving", "restoring", "reclaiming", "needs-recovery"].contains(&s.state.as_str()) {
             bail!("Snapshot has no interrupted rename to reconcile");
         }
         let root = guard_root(&p)?;
         let vault = vault(store)?;
         let original = root.exists("node_modules")?;
-        let private = vault.exists(&s.id)? && vault.child(&s.id)?.exists("node_modules")?;
+        let private_id = s.restore_stage.as_deref().unwrap_or(&s.id);
+        let _ = private_path(store, &s)?;
+        let private =
+            vault.exists(private_id)? && vault.child(private_id)?.exists("node_modules")?;
+        if !original && !private && s.direction == "reclaim" {
+            let completed:bool=store.db.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE snapshot_id=?1 AND kind='reclaim' AND intent='purge-complete' AND result='verified absent')",[&s.id],|r|r.get(0))?;
+            if completed {
+                s.state = "regenerable".into();
+                if commit {
+                    save(
+                        store,
+                        &s,
+                        "regenerable",
+                        "reconcile",
+                        Some("completed purge receipt verified"),
+                    )?;
+                }
+                return Ok(receipt(&s));
+            }
+        }
         let object = match (original, private) {
             (true, false) => root.child("node_modules")?,
             (false, true) => {
-                let parent = vault.child(&s.id)?;
+                let parent = vault.child(private_id)?;
                 if let Some(i) = &s.private_identity {
                     if parent.identity()? != *i {
                         bail!("Snapshot parent replaced");

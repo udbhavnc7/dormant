@@ -44,6 +44,16 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    Rehearse {
+        project: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Reclaim {
+        project: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     History {
         project: Option<String>,
     },
@@ -70,7 +80,26 @@ enum ThemeAction {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let args: Vec<_> = std::env::args_os().collect();
+    let wants_json = args.iter().any(|a| a == "--json");
+    let cli = match Cli::try_parse_from(args) {
+        Ok(c) => c,
+        Err(e) => {
+            if wants_json
+                && !matches!(
+                    e.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )
+            {
+                println!(
+                    "{}",
+                    serde_json::json!({"schema":1,"error":{"reason":"invalid_arguments","message":dormant::safe_text(&e.to_string()),"suggested_action":"Run dormant --help or dormant theme list"}})
+                );
+                std::process::exit(2);
+            }
+            e.exit();
+        }
+    };
     let json = cli.json;
     match run(cli) {
         Ok(code) => std::process::exit(code),
@@ -78,6 +107,8 @@ fn main() {
             let message = e.to_string();
             let code = if message.contains("Recovery required") {
                 4
+            } else if message.to_lowercase().contains("cancelled") {
+                130
             } else if message.contains("Ambiguous") || message.contains("No registered project") {
                 2
             } else if message.contains("Safety refusal")
@@ -145,7 +176,19 @@ fn run(cli: Cli) -> Result<i32> {
             let scans: Vec<_> = store.projects()?.iter().map(scan::scan).collect();
             emit(&serde_json::json!({"schema":1,"projects":scans}))?;
         }
-        Some(Cmd::Inspect { project }) => emit(&scan::scan(&store.resolve(&project)?))?,
+        Some(Cmd::Inspect { project }) => {
+            let p = store.resolve(&project)?;
+            let snapshot = lifecycle::active(&store, &p.id)?;
+            let proof = snapshot
+                .as_ref()
+                .map(|s| match dormant::npm::receipt(&store, s) {
+                    Ok(r) => serde_json::json!({"receipt":r}),
+                    Err(e) => serde_json::json!({"status":e.to_string()}),
+                });
+            emit(
+                &serde_json::json!({"schema":1,"inspection":scan::scan(&p),"snapshot":snapshot,"rehearsal":proof}),
+            )?;
+        }
         Some(Cmd::Sleep { project, dry_run }) => {
             if dry_run {
                 if lifecycle::supported() {
@@ -186,8 +229,40 @@ fn run(cli: Cli) -> Result<i32> {
                 .transpose()?;
             emit(&serde_json::json!({"schema":1,"operations":store.history(id.as_deref())?}))?;
         }
+        Some(Cmd::Rehearse { project, dry_run }) => {
+            if !dry_run && !interactive(cli.json) {
+                return refuse();
+            }
+            let plan = lifecycle::review(&store, &project, "rehearse")?;
+            emit(&dormant::npm::requirements(&store, &project)?)?;
+            if !dry_run {
+                if confirm("rehearse")? {
+                    emit(&dormant::npm::rehearse(
+                        &store,
+                        &project,
+                        &plan.snapshot.id,
+                    )?)?;
+                } else {
+                    return Ok(130);
+                }
+            }
+        }
+        Some(Cmd::Reclaim { project, dry_run }) => {
+            if !dry_run && !interactive(cli.json) {
+                return refuse();
+            }
+            let plan = lifecycle::review(&store, &project, "reclaim")?;
+            emit(&dormant::npm::reclaim_review(&store, &project)?)?;
+            if !dry_run {
+                if confirm(&plan.project.id)? {
+                    emit(&dormant::npm::reclaim(&store, &project, &plan.snapshot.id)?)?;
+                } else {
+                    return Ok(130);
+                }
+            }
+        }
         Some(Cmd::Recover { project: None }) => emit(
-            &serde_json::json!({"schema":1,"snapshots":lifecycle::snapshots(&store)?.into_iter().filter(|s|["moving","restoring","needs-recovery"].contains(&s.state.as_str())).collect::<Vec<_>>(),"next":"dormant recover <project>"}),
+            &serde_json::json!({"schema":1,"snapshots":lifecycle::snapshots(&store)?.into_iter().filter(|s|["moving","restoring","reclaiming","needs-recovery"].contains(&s.state.as_str())).collect::<Vec<_>>(),"next":"dormant recover <project>"}),
         )?,
         Some(Cmd::Recover {
             project: Some(project),
@@ -206,7 +281,7 @@ fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Theme {
             action: ThemeAction::List,
         }) => emit(
-            &serde_json::json!({"schema":1,"themes":[{"id":"sakura","name":"Cherry dusk"},{"id":"yuki","name":"Snow on silver"}]}),
+            &serde_json::json!({"schema":1,"themes":dormant::scenes::IDS.iter().zip(dormant::scenes::NAMES).map(|(id,name)|serde_json::json!({"id":id,"name":name})).collect::<Vec<_>>()}),
         )?,
         Some(Cmd::Theme {
             action: ThemeAction::Set { id },
@@ -228,6 +303,12 @@ fn run(cli: Cli) -> Result<i32> {
             ui::run(&store, &mut config, false, None, false)?
         }
         None => {
+            if cli.json {
+                emit(
+                    &serde_json::json!({"schema":1,"commands":["add","scan","inspect","sleep","wake","rehearse","reclaim","recover","history","theme","ambient"],"hint":"Run dormant --help"}),
+                )?;
+                return Ok(0);
+            }
             use clap::CommandFactory;
             Cli::command().print_help()?;
             println!();

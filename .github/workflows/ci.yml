@@ -19,7 +19,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - name: Public npm restoration fixture
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os != 'macos-latest'
         run: cargo run --example npm_roundtrip -- --allow-network
       - run: cargo build --locked --release
       - name: Terminal performance and teardown

@@ -87,15 +87,21 @@ fn main() -> anyhow::Result<()> {
     }
     let project = store.add(&root)?;
     let before = scan::fingerprint(&root)?;
-    lifecycle::execute(&store, &lifecycle::review(&store, &project.id, "sleep")?)?;
-    lifecycle::execute(&store, &lifecycle::review(&store, &project.id, "wake")?)?;
+    println!("Verify direct sleep");
+    lifecycle::execute(&store, &lifecycle::review(&store, &project.id, "sleep")?)
+        .context("direct sleep")?;
+    println!("Verify direct wake");
+    lifecycle::execute(&store, &lifecycle::review(&store, &project.id, "wake")?)
+        .context("direct wake")?;
     assert_eq!(before, scan::fingerprint(&root)?);
     let asleep = lifecycle::execute(&store, &lifecycle::review(&store, &project.id, "sleep")?)?;
-    npm::rehearse(&store, &project.id, &asleep.snapshot)?;
+    println!("Verify restoration rehearsal");
+    npm::rehearse(&store, &project.id, &asleep.snapshot).context("rehearsal")?;
     let _review = npm::reclaim_review(&store, &project.id)?;
     let reclaimed = npm::reclaim(&store, &project.id, &asleep.snapshot)?;
     assert_eq!(reclaimed.state, "regenerable");
-    npm::regenerate(&store, &project.id, &asleep.snapshot)?;
+    println!("Verify regeneration after reclaim");
+    npm::regenerate(&store, &project.id, &asleep.snapshot).context("regeneration")?;
     assert_eq!(before, scan::fingerprint(&root)?);
     assert!(!root.join("SCRIPT_RAN").exists());
     println!(

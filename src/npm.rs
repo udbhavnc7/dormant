@@ -53,7 +53,9 @@ pub struct Requirements {
 }
 pub fn requirements(store: &Store, id: &str) -> Result<Requirements> {
     if !lifecycle::supported() {
-        bail!("Inspection only on this platform; restoration requires Linux guards");
+        bail!(
+            "Inspection only on this platform; restoration requires a supported filesystem backend"
+        );
     }
     let p = store.resolve(id)?;
     let s = lifecycle::active(store, &p.id)?.context("Put the project to sleep first")?;
@@ -130,11 +132,11 @@ fn receipt_impl(store: &Store, snapshot: &Snapshot, fresh: bool) -> Result<Rehea
     Ok(r)
 }
 pub fn rehearse(store: &Store, id: &str, expected: &str) -> Result<Rehearsal> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::rehearse(store, id, expected, &native::RealInstaller, &CANCEL)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, id, expected);
         bail!("Inspection only on this platform")
@@ -142,7 +144,7 @@ pub fn rehearse(store: &Store, id: &str, expected: &str) -> Result<Rehearsal> {
 }
 pub fn reclaim(store: &Store, id: &str, expected: &str) -> Result<lifecycle::Receipt> {
     enable_cancellation()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::reclaim(store, id, expected, &native::RealInstaller, |_| {
             if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
@@ -152,18 +154,18 @@ pub fn reclaim(store: &Store, id: &str, expected: &str) -> Result<lifecycle::Rec
             }
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, id, expected);
         bail!("Inspection only on this platform")
     }
 }
 pub fn regenerate(store: &Store, id: &str, expected: &str) -> Result<lifecycle::Receipt> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::regenerate(store, id, expected, &native::RealInstaller, &CANCEL)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, id, expected);
         bail!("Inspection only on this platform")
@@ -182,7 +184,7 @@ pub fn reclaim_review(store: &Store, id: &str) -> Result<serde_json::Value> {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod native {
     use super::*;
     use crate::adapters::npm::Installer;

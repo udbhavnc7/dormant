@@ -1,10 +1,10 @@
 use crate::{Project, Scan};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use anyhow::Context;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use std::io::Read;
 use std::{fs, path::Path};
 
@@ -24,15 +24,20 @@ pub fn identity(path: &Path) -> Result<String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            bail!("Reparse points are not supported");
+        if m.is_dir() {
+            crate::fs_guard::Dir::open(path)?.identity()
+        } else {
+            // Manifest validation uses no-follow pinned parent reads below.
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                bail!("Reparse points are unsupported");
+            }
+            Ok(format!(
+                "{}:{}",
+                path.canonicalize()?.display(),
+                m.creation_time()
+            ))
         }
-        Ok(format!(
-            "{}:{}",
-            path.canonicalize()?.display(),
-            m.creation_time()
-        ))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -51,7 +56,10 @@ pub fn validate_root(path: &Path) -> Result<std::path::PathBuf> {
             bail!("The home directory cannot be registered");
         }
     }
-    let lower = root.to_string_lossy().to_lowercase();
+    let lower = root
+        .to_string_lossy()
+        .trim_start_matches("\\\\?\\")
+        .to_lowercase();
     if [
         "/usr",
         "/etc",
@@ -72,18 +80,29 @@ pub fn validate_root(path: &Path) -> Result<std::path::PathBuf> {
 }
 
 pub fn manifests(root: &Path) -> Result<String> {
-    let mut combined = Vec::new();
-    for name in ["package.json", "package-lock.json"] {
-        let p = root.join(name);
-        identity(&p)?;
-        if !p.is_file() {
-            bail!("Missing {name}");
-        }
-        combined.extend(fs::read(p)?);
-        combined.push(0);
-    }
-    let package: Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
-    let lock: Value = serde_json::from_slice(&fs::read(root.join("package-lock.json"))?)?;
+    #[cfg(any(target_os = "linux", windows))]
+    let (package_bytes, lock_bytes) = {
+        let d = crate::fs_guard::Dir::open(root)?;
+        (
+            d.read_file("package.json")?,
+            d.read_file("package-lock.json")?,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let (package_bytes, lock_bytes) = {
+        identity(&root.join("package.json"))?;
+        identity(&root.join("package-lock.json"))?;
+        (
+            fs::read(root.join("package.json"))?,
+            fs::read(root.join("package-lock.json"))?,
+        )
+    };
+    let mut combined = package_bytes.clone();
+    combined.push(0);
+    combined.extend(&lock_bytes);
+    combined.push(0);
+    let package: Value = serde_json::from_slice(&package_bytes)?;
+    let lock: Value = serde_json::from_slice(&lock_bytes)?;
     if package.get("workspaces").is_some() {
         bail!("Workspaces are not supported");
     }
@@ -125,13 +144,13 @@ pub fn manifests(root: &Path) -> Result<String> {
 }
 
 // Bounded, deterministic inventory. Links are refused rather than traversed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
     let d = crate::fs_guard::Dir::open(root)?;
     let t = crate::fs_guard::tree(&d)?;
     Ok((t.digest, t.bytes))
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut bytes = 0;
@@ -242,7 +261,7 @@ pub fn scan(project: &Project) -> Scan {
     result.git = crate::git::inspect(&project.root);
     result.blockers.extend(result.git.blockers.clone());
     result.warnings.extend(result.git.warnings.clone());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if project.state == "awake" && result.tree_digest.is_some() {
         if let Err(e) = crate::fs_guard::Dir::open(&project.root).and_then(|d| d.local_filesystem())
         {
@@ -259,8 +278,8 @@ pub fn scan(project: &Project) -> Scan {
             result.blockers.push(e.to_string());
         }
     }
-    #[cfg(not(target_os="linux"))]
-    result.blockers.push("Inspection only on this platform. Safe mutations currently require local Linux filesystems with /proc and renameat2 support.".into());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    result.blockers.push("Inspection only on this platform. Safe mutations require local NTFS on Windows or ext4/tmpfs on Linux.".into());
     result.items.push(crate::InventoryItem {
         path: "source, Git, manifests, lockfiles, secrets and all other paths".into(),
         classification: "Protected".into(),
@@ -274,7 +293,7 @@ pub fn scan(project: &Project) -> Scan {
     result
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn check_candidate(root: &crate::fs_guard::Dir) -> Result<()> {
     fn walk(d: &crate::fs_guard::Dir, depth: usize, count: &mut usize) -> Result<()> {
         if depth > 64 {

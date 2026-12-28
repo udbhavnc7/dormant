@@ -1,6 +1,9 @@
 pub mod adapters;
 #[cfg(target_os = "linux")]
 pub mod fs_guard;
+#[cfg(windows)]
+#[path = "fs_guard_windows.rs"]
+pub mod fs_guard;
 pub mod git;
 pub mod lifecycle;
 pub mod model;

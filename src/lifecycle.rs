@@ -2,7 +2,7 @@ use crate::{Project, scan, store::Store};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::fs;
 use std::{
     path::PathBuf,
@@ -10,7 +10,7 @@ use std::{
 };
 
 pub fn supported() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(target_os = "linux", windows))
 }
 pub fn now() -> u64 {
     SystemTime::now()
@@ -119,7 +119,7 @@ pub fn save(
 pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
     if !supported() {
         bail!(
-            "This platform supports inspection only; Linux native filesystem guards are required for mutations"
+            "This platform supports inspection only; a supported native filesystem backend is required for mutations"
         );
     }
     let project = store.resolve(id)?;
@@ -257,44 +257,45 @@ pub fn execute_with_checkpoint(
         }
         _ => {}
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::execute(store, plan, checkpoint)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, plan, checkpoint);
         bail!("Inspection only on this platform")
     }
 }
 pub fn recovery(store: &Store, id: &str, commit: bool) -> Result<Receipt> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::recovery(store, id, commit, None)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, id, commit);
         bail!("Inspection only on this platform")
     }
 }
 pub fn recovery_exact(store: &Store, id: &str, expected: &str) -> Result<Receipt> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         native::recovery(store, id, true, Some(expected))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (store, id, expected);
         bail!("Inspection only on this platform")
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) mod native {
     use super::*;
     use crate::fs_guard::{Dir, tree};
     use fs2::FileExt;
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     pub fn lock(store: &Store, id: &str) -> Result<fs::File> {
         if id.len() != 33 || !id.starts_with('p') || !id[1..].bytes().all(|c| c.is_ascii_hexdigit())
@@ -304,14 +305,16 @@ pub(crate) mod native {
         let home = Dir::open(&store.home)?;
         home.private()?;
         let path = store.home.join(format!("{id}.lock"));
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(0x20000)
-            .open(path)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(0x20000);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x00200000).share_mode(0);
+        }
+        let file = options.open(path)?;
         file.try_lock_exclusive()
             .context("Another operation holds the project lock")?;
         Ok(file)
@@ -340,6 +343,7 @@ pub(crate) mod native {
         }
         Ok(d)
     }
+    #[cfg(target_os = "linux")]
     pub fn writers(project: &Project, candidate: &std::path::Path) -> Result<()> {
         for process in fs::read_dir("/proc")? {
             let process = process?;
@@ -377,6 +381,12 @@ pub(crate) mod native {
                 }
             }
         }
+        Ok(())
+    }
+    #[cfg(windows)]
+    pub fn writers(_project: &Project, _candidate: &std::path::Path) -> Result<()> {
+        // The NTFS backend denies write/delete sharing while inventorying files.
+        // Windows cannot prove that a project has no running process.
         Ok(())
     }
     pub fn execute(
@@ -435,6 +445,7 @@ pub(crate) mod native {
             {
                 bail!("Project changed during review");
             }
+            drop(object);
             from.rename("node_modules", to, "node_modules", &s.candidate_identity)?;
             checkpoint("rename")?;
             let after = tree(&to.child("node_modules")?)?;
@@ -555,7 +566,7 @@ pub(crate) mod native {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
     use super::*;
     fn setup() -> (tempfile::TempDir, Store, Project) {

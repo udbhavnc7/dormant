@@ -34,6 +34,8 @@ impl Store {
         }
         builder.create(&home)?;
         let home = home.canonicalize()?;
+        #[cfg(windows)]
+        crate::fs_guard::Dir::open(&home)?.protect()?;
         let db = Connection::open(home.join("dormant.sqlite3"))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, file_identity TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'npm', state TEXT NOT NULL DEFAULT 'awake', last_seen TEXT DEFAULT CURRENT_TIMESTAMP);

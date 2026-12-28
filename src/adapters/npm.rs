@@ -17,12 +17,38 @@ fn executable(name: &str) -> Result<PathBuf> {
         if !path.is_absolute() {
             continue;
         }
-        let p = path.join(name);
+        let p = path.join(if cfg!(windows) && name == "node" {
+            "node.exe"
+        } else {
+            name
+        });
         if p.is_file() {
             return Ok(p.canonicalize()?);
         }
     }
     bail!("Required tool {name} is unavailable")
+}
+fn npm_command(node: &Path, npm: &Path) -> Command {
+    if cfg!(windows) {
+        let mut c = Command::new(node);
+        c.arg(npm);
+        c
+    } else {
+        Command::new(npm)
+    }
+}
+fn npm_executable(node: &Path) -> Result<PathBuf> {
+    if cfg!(windows) {
+        let p = node
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("Node path has no parent"))?
+            .join("node_modules/npm/bin/npm-cli.js");
+        if p.is_file() {
+            return Ok(p.canonicalize()?);
+        }
+        bail!("npm-cli.js is unavailable beside node.exe; install a standard Node.js distribution");
+    }
+    executable("npm")
 }
 fn clean(
     cmd: &mut Command,
@@ -43,14 +69,27 @@ fn clean(
         .env("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
         .env("NPM_CONFIG_IGNORE_SCRIPTS", "true")
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    #[cfg(windows)]
+    {
+        for key in ["SystemRoot", "WINDIR", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.env("USERPROFILE", home);
+    }
     Ok((user, global))
 }
 impl Installer for RealInstaller {
     fn versions(&self, home: &Path) -> Result<Toolchain> {
         let node_path = executable("node")?;
-        let npm_path = executable("npm")?;
+        let npm_path = npm_executable(&node_path)?;
         let version = |exe: &Path| -> Result<String> {
-            let mut cmd = Command::new(exe);
+            let mut cmd = if exe == npm_path {
+                npm_command(&node_path, &npm_path)
+            } else {
+                Command::new(exe)
+            };
             cmd.arg("--version").current_dir(home);
             let _configs = clean(&mut cmd, home)?;
             let out = cmd.output()?;
@@ -76,12 +115,13 @@ impl Installer for RealInstaller {
         })
     }
     fn install(&self, stage: &Dir, home: &Path, cancel: &AtomicBool) -> Result<()> {
-        let exe = executable("npm")?;
+        let node = executable("node")?;
+        let exe = npm_executable(&node)?;
         let output = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(stage.path().join("install.log"))?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = npm_command(&node, &exe);
         cmd.args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
             .current_dir(stage.path())
             .stdin(Stdio::null())

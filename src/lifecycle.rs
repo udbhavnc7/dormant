@@ -420,9 +420,13 @@ pub(crate) mod native {
         let result = (|| -> Result<()> {
             checkpoint("intent")?;
             let target = if plan.kind == "sleep" {
-                vault.private_child(&s.id)?
+                vault
+                    .private_child(&s.id)
+                    .context("Create private snapshot directory")?
             } else {
-                vault.child(s.restore_stage.as_deref().unwrap_or(&s.id))?
+                vault
+                    .child(s.restore_stage.as_deref().unwrap_or(&s.id))
+                    .context("Open private snapshot directory")?
             };
             target.private()?;
             if let Some(expected) = &s.private_identity {
@@ -434,8 +438,10 @@ pub(crate) mod native {
             save(store, &s, &s.state, "ready-to-rename", None)?;
             let from = if plan.kind == "sleep" { &root } else { &target };
             let to = if plan.kind == "sleep" { &target } else { &root };
-            let object = from.child("node_modules")?;
-            let before = tree(&object)?;
+            let object = from
+                .child("node_modules")
+                .context("Open source candidate")?;
+            let before = tree(&object).context("Inventory source candidate")?;
             if before.digest != s.tree_digest || before.identity != s.candidate_identity {
                 bail!("Snapshot changed immediately before operation");
             }
@@ -446,9 +452,11 @@ pub(crate) mod native {
                 bail!("Project changed during review");
             }
             drop(object);
-            from.rename("node_modules", to, "node_modules", &s.candidate_identity)?;
+            from.rename("node_modules", to, "node_modules", &s.candidate_identity)
+                .context("Rename reviewed node_modules")?;
             checkpoint("rename")?;
-            let after = tree(&to.child("node_modules")?)?;
+            let after = tree(&to.child("node_modules").context("Open moved candidate")?)
+                .context("Verify moved candidate")?;
             if after.digest != s.tree_digest || after.identity != s.candidate_identity {
                 bail!("Recovery required: post-rename verification failed");
             }
@@ -471,7 +479,7 @@ pub(crate) mod native {
                 "interrupted",
                 Some(&e.to_string()),
             )?;
-            bail!("Recovery required for {}: {e}", plan.project.id);
+            bail!("Recovery required for {}: {e:#}", plan.project.id);
         }
         Ok(receipt(&s))
     }

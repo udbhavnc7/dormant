@@ -130,7 +130,7 @@ fn rename_filename_buffer_handles_every_alignment_and_spaces() {
     let from = Dir::open(&source).unwrap();
     let before = tree(&from.child("node_modules").unwrap()).unwrap();
     for n in 0..8 {
-        let target = t.path().join(format!("target {}", "x".repeat(n)));
+        let target = t.path().join(format!("target {}z", "x".repeat(n)));
         fs::create_dir(&target).unwrap();
         let to = Dir::open(&target).unwrap();
         from.rename("node_modules", &to, "node_modules", &before.identity)

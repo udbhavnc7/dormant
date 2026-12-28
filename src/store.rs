@@ -1,0 +1,219 @@
+use crate::{Project, scan};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub struct Store {
+    pub db: Connection,
+    pub home: PathBuf,
+}
+
+impl Store {
+    pub fn open() -> Result<Self> {
+        let home = if let Some(p) = std::env::var_os("DORMANT_DATA_DIR") {
+            PathBuf::from(p)
+        } else {
+            directories::ProjectDirs::from("", "", "dormant")
+                .context("No OS data directory")?
+                .data_local_dir()
+                .to_owned()
+        };
+        Self::at(home)
+    }
+    pub fn at(home: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&home)?;
+        let db = Connection::open(home.join("dormant.sqlite3"))?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, file_identity TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'npm', state TEXT NOT NULL DEFAULT 'awake', last_seen TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id), state TEXT NOT NULL, manifest_digest TEXT, toolchain TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS items(snapshot_id TEXT REFERENCES snapshots(id), relative_path TEXT, private_path TEXT, tree_digest TEXT, bytes INTEGER, phase TEXT);
+            CREATE TABLE IF NOT EXISTS operations(id INTEGER PRIMARY KEY, project_id TEXT REFERENCES projects(id), snapshot_id TEXT REFERENCES snapshots(id), kind TEXT, intent TEXT, result TEXT, time TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS rehearsals(snapshot_id TEXT REFERENCES snapshots(id), evidence_digest TEXT, verified_at TEXT, result TEXT);")?;
+        Ok(Self { db, home })
+    }
+    pub fn add(&self, path: &Path) -> Result<Project> {
+        let root = scan::validate_root(path)?;
+        scan::manifests(&root).context("Not a supported single-package npm project")?;
+        let identity = scan::identity(&root)?;
+        let text = root
+            .to_str()
+            .context("Non-UTF-8 project roots are unsupported")?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO projects(id,root,file_identity) VALUES (?1,?2,?3)",
+            params![
+                format!("p{}", uuid::Uuid::new_v4().simple()),
+                text,
+                identity
+            ],
+        )?;
+        self.resolve(text)
+    }
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        let mut q = self
+            .db
+            .prepare("SELECT id, root, file_identity, state FROM projects ORDER BY root")?;
+        let rows = q.query_map([], |r| {
+            Ok(Project {
+                id: r.get(0)?,
+                root: PathBuf::from(r.get::<_, String>(1)?),
+                identity: r.get(2)?,
+                state: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn resolve(&self, name: &str) -> Result<Project> {
+        let canonical = Path::new(name).canonicalize().ok();
+        let projects = self.projects()?;
+        if let Some(exact) = projects
+            .iter()
+            .find(|p| p.id == name || canonical.as_ref() == Some(&p.root))
+        {
+            return Ok(exact.clone());
+        }
+        let matches: Vec<_> = projects
+            .into_iter()
+            .filter(|p| p.id.starts_with(name) || p.root.file_name().is_some_and(|s| s == name))
+            .collect();
+        match matches.as_slice() {
+            [p] => Ok(p.clone()),
+            [] => bail!("No registered project matches {name}"),
+            many => bail!(
+                "Ambiguous project: {}",
+                many.iter()
+                    .map(|p| format!("{} {}", p.id, p.root.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+    pub fn history(&self, project: Option<&str>) -> Result<Vec<serde_json::Value>> {
+        let mut query = self.db.prepare("SELECT kind, intent, result, time FROM operations WHERE (?1 IS NULL OR project_id = ?1) ORDER BY id DESC LIMIT 100")?;
+        let rows = query.query_map([project], |r| Ok(serde_json::json!({"kind":r.get::<_,String>(0)?,"intent":r.get::<_,String>(1)?,"result":r.get::<_,Option<String>>(2)?,"time":r.get::<_,String>(3)?})))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub version: u8,
+    pub theme: String,
+    pub splash: String,
+    pub motion: String,
+    pub glyphs: String,
+    pub art: bool,
+    pub high_contrast: bool,
+    pub fps: u16,
+    pub seed: u64,
+}
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            theme: "sakura".into(),
+            splash: "first-launch".into(),
+            motion: "full".into(),
+            glyphs: "auto".into(),
+            art: true,
+            high_contrast: false,
+            fps: 24,
+            seed: 331,
+        }
+    }
+}
+pub struct Config {
+    pub appearance: Appearance,
+    path: PathBuf,
+    original: Option<String>,
+    pub warning: Option<String>,
+}
+impl Config {
+    pub fn load() -> Result<Self> {
+        let base = std::env::var_os("DORMANT_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or(
+                directories::BaseDirs::new()
+                    .context("No config directory")?
+                    .config_dir()
+                    .join("dormant"),
+            );
+        Self::at(base.join("appearance.toml"))
+    }
+    pub fn at(path: PathBuf) -> Result<Self> {
+        let original = match fs::read_to_string(&path) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let (appearance, warning) = match original.as_deref().map(toml::from_str::<Appearance>) {
+            Some(Ok(mut a)) => {
+                let warning = if !["sakura", "yuki"].contains(&a.theme.as_str()) {
+                    a.theme = "sakura".into();
+                    Some("Saved theme unavailable; using Sakura for this session".into())
+                } else {
+                    None
+                };
+                (a, warning)
+            }
+            Some(Err(e)) => (
+                Appearance::default(),
+                Some(format!("Invalid appearance config: {e}")),
+            ),
+            None => (Appearance::default(), None),
+        };
+        Ok(Self {
+            appearance,
+            path,
+            original,
+            warning,
+        })
+    }
+    pub fn save(&mut self) -> Result<()> {
+        let current = fs::read_to_string(&self.path).ok();
+        if current != self.original {
+            bail!("Config changed in another process; choice is session only");
+        }
+        let mut value = if let Some(s) = &self.original {
+            toml::from_str::<toml::Value>(s)
+                .context("Invalid existing config; refusing to replace it")?
+        } else {
+            toml::Value::Table(Default::default())
+        };
+        let update = toml::Value::try_from(&self.appearance)?;
+        for (key, val) in update.as_table().context("Invalid appearance")? {
+            value
+                .as_table_mut()
+                .context("Invalid config table")?
+                .insert(key.clone(), val.clone());
+        }
+        let text = toml::to_string_pretty(&value)?;
+        let parent = self.path.parent().context("No config parent")?;
+        fs::create_dir_all(parent)?;
+        let temp = parent.join(format!(".appearance-{}.toml", uuid::Uuid::new_v4()));
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        // Windows rename cannot atomically replace an existing destination through std.
+        #[cfg(windows)]
+        if self.path.exists() {
+            let _ = fs::remove_file(&temp);
+            bail!("Atomic config replacement unavailable on Windows; Session only");
+        }
+        if fs::read_to_string(&self.path).ok() != self.original {
+            let _ = fs::remove_file(&temp);
+            bail!("Concurrent config edit; Session only");
+        }
+        fs::rename(&temp, &self.path)?;
+        self.original = Some(text);
+        Ok(())
+    }
+}

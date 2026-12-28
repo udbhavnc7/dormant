@@ -1,5 +1,5 @@
 //! Explicitly consented public-registry integration test. Every path is disposable.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn main() -> anyhow::Result<()> {
     use anyhow::{Context, bail};
     use dormant::{lifecycle, npm, scan, store::Store};
@@ -36,7 +36,26 @@ fn main() -> anyhow::Result<()> {
         vec!["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
     ] {
         let output = fs::File::create(home.join("initial-install.log"))?;
-        let status = Command::new("npm")
+        #[cfg(windows)]
+        let mut command = {
+            let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .map(|p| p.join("node.exe"))
+                .find(|p| p.is_file())
+                .context("node.exe unavailable")?;
+            let npm = node
+                .parent()
+                .context("Node parent")?
+                .join("node_modules/npm/bin/npm-cli.js");
+            let mut cmd = Command::new(node);
+            cmd.arg(npm);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("npm");
+        let system = std::env::var_os("SystemRoot").unwrap_or_default();
+        let temp = home.join("temp");
+        fs::create_dir_all(&temp)?;
+        let status = command
             .args(args)
             .current_dir(&root)
             .env_clear()
@@ -45,6 +64,10 @@ fn main() -> anyhow::Result<()> {
                 std::env::var_os("PATH").context("PATH unavailable")?,
             )
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("SystemRoot", system)
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
             .env("NPM_CONFIG_USERCONFIG", user.path())
             .env("NPM_CONFIG_GLOBALCONFIG", global.path())
             .env("NPM_CONFIG_CACHE", home.join("initial-cache"))
@@ -80,7 +103,7 @@ fn main() -> anyhow::Result<()> {
     );
     Ok(())
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {
     println!("Public npm mutation fixture is Linux-only; other platforms retain inspection.");
 }

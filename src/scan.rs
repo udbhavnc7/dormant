@@ -1,5 +1,7 @@
 use crate::{Project, Scan};
-use anyhow::{Context, Result, bail};
+#[cfg(not(target_os = "linux"))]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(not(target_os = "linux"))]

@@ -143,3 +143,11 @@ fn rename_filename_buffer_handles_every_alignment_and_spaces() {
         );
     }
 }
+
+#[test]
+fn system_and_home_roots_are_protected_after_canonicalization() {
+    let home = std::env::var_os("USERPROFILE").unwrap();
+    assert!(scan::validate_root(std::path::Path::new(&home)).is_err());
+    let system = std::env::var_os("SystemRoot").unwrap();
+    assert!(scan::validate_root(std::path::Path::new(&system)).is_err());
+}

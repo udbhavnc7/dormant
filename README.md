@@ -6,7 +6,39 @@ DORMANT is a native Rust terminal application for managing the generated depende
 
 ## Use DORMANT
 
-Download a platform build from the repository's GitHub Actions artifacts, extract it, and run `dormant` (`.\dormant.exe` in PowerShell). No Rust toolchain is needed for a prebuilt executable.
+Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/releases). Release assets contain the executable, this README and Apache license. No Rust installation or GitHub login is needed for public release downloads. Development builds are also available in Actions.
+
+### Windows (PowerShell)
+
+Download `dormant-v0.2.0-beta.1-windows-x86_64.zip`, extract it, open PowerShell in the extracted folder, then run:
+
+```powershell
+.\dormant.exe
+.\dormant.exe add "C:\dev\my-project"
+.\dormant.exe scan --json
+.\dormant.exe sleep my-project
+.\dormant.exe wake my-project
+```
+
+Run from the extracted folder, or put its full directory on your **user PATH** to use `dormant` from any terminal. A 120 × 36 terminal with a Unicode font works well. Do not run as Administrator. Windows builds are currently unsigned; check the archive against the published `SHA256SUMS` using `Get-FileHash .\dormant-v0.2.0-beta.1-windows-x86_64.zip -Algorithm SHA256`.
+
+### Linux / macOS
+
+Choose the archive matching your architecture, extract it, and run `./dormant`. For example on Linux x86_64:
+
+```sh
+tar -xzf dormant-v0.2.0-beta.1-linux-x86_64.tar.gz
+cd dormant-v0.2.0-beta.1-linux-x86_64
+./dormant
+# Optional: install into your own executable directory
+mkdir -p "$HOME/.local/bin"
+install -m 755 dormant "$HOME/.local/bin/dormant"
+```
+
+For macOS Apple Silicon, use the `macos-arm64` archive. macOS currently provides inspection, Git audit and all visual themes; native APFS mutation guards are not implemented. If the OS blocks an unsigned download, review the source and checksum and use your OS's normal approval flow; no security-setting bypass is part of installation.
+
+Node.js and npm are needed **only** for restoration rehearsal and regeneration, not for launching DORMANT, scanning, sleeping or directly waking a snapshot. Windows restoration uses a standard Node distribution with `node_modules/npm/bin/npm-cli.js` beside `node.exe` and never invokes a command shell. Reclamation is refused unless rehearsal reproduces the exact saved tree.
+
 
 ```sh
 dormant
@@ -30,10 +62,11 @@ Mutations require an interactive review. Reclaim requires typing the full projec
 | Platform | Support |
 | --- | --- |
 | Linux, local ext4/tmpfs, same-volume private state | Guarded sleep/wake, recovery, rehearsal, reclaim and regeneration |
-| Windows and macOS | Registration, inspection, Git audit, themes and terminal UI; mutations visibly unavailable |
+| Windows, fixed local NTFS, same-volume private state | Native guarded sleep/wake, recovery, rehearsal, reclaim and regeneration |
+| macOS | Registration, inspection, Git audit, themes and terminal UI; mutations visibly unavailable |
 | Other filesystems, workspaces, local dependencies, private registries | Inspection or explicit refusal |
 
-Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Native Windows/macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
+Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Windows uses pinned ancestor handles, NTFS file identities, no-follow reparse checks, exclusive writer sharing and handle-based non-replacing rename/deletion. State uses an explicit current-user-only Windows DACL. Junctions, cloud placeholders, alternate streams, hard links, removable/network drives and other filesystems are refused. Windows lacks an unprivileged directory fsync equivalent: journal reconciliation is required after an interrupted operation, and sudden power-loss durability is not guaranteed. Existing registrations made by v0.1.0 on Windows use a different identity format; inspect any existing state, then register in a fresh state root rather than editing the database. Native macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
 
 ## Terminal controls
 

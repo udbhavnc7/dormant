@@ -1,8 +1,8 @@
 [package]
 name = "dormant"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2024"
-description = "A quiet terminal workspace for inspecting dormant development projects"
+description = "A quiet terminal workspace for safely resting dormant npm projects"
 license = "Apache-2.0"
 rust-version = "1.85"
 

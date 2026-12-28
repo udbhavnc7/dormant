@@ -36,6 +36,7 @@ pub fn next(current: &str, delta: isize, query: &str) -> String {
 }
 #[derive(Clone, Copy)]
 pub struct Signals {
+    pub sleep_response: bool,
     pub growth: f64,
     pub all_sleeping: bool,
     pub celebration: f64,
@@ -43,6 +44,7 @@ pub struct Signals {
 impl Default for Signals {
     fn default() -> Self {
         Self {
+            sleep_response: false,
             growth: 1.0,
             all_sleeping: false,
             celebration: 0.0,
@@ -139,6 +141,7 @@ impl Scene for ThemeScene<'_> {
         let mut c = Canvas::new(area.width, area.height);
         let w = c.w as f64;
         let h = c.h as f64;
+        let resting = signals.all_sleeping || (signals.celebration > 0.0 && signals.sleep_response);
         let (bark, accent) = match a.theme.as_str() {
             "momiji" => (Color::Rgb(140, 95, 71), Color::Rgb(234, 154, 76)),
             "yuki" => (Color::Rgb(132, 162, 184), Color::Rgb(227, 242, 250)),
@@ -161,7 +164,13 @@ impl Scene for ThemeScene<'_> {
                         c.line(x, y, x + sway, next, bark);
                         c.line(x - 1.0, y, x + 2.0, y, accent);
                         for side in [-1.0, 1.0] {
-                            c.line(x, y, x + side * w * 0.07 + sway, y - h * 0.05, accent);
+                            c.line(
+                                x,
+                                y,
+                                x + side * w * if resting { 0.035 } else { 0.07 } + sway,
+                                y - h * 0.05,
+                                accent,
+                            );
                         }
                     }
                 }
@@ -186,7 +195,13 @@ impl Scene for ThemeScene<'_> {
                 }
                 for x in [w * 0.15, w * 0.88] {
                     c.line(x, h * 0.67, x, h * 0.83, bark);
-                    c.ellipse(x, h * 0.61, w * 0.035, h * 0.06, accent);
+                    c.ellipse(
+                        x,
+                        h * 0.61,
+                        w * 0.035,
+                        h * 0.06,
+                        if resting { bark } else { accent },
+                    );
                 }
             }
             "mountains" => {
@@ -206,12 +221,25 @@ impl Scene for ThemeScene<'_> {
                     }
                 }
                 c.ellipse(w * 0.74, h * 0.16, w * 0.055, h * 0.07, accent);
+                if resting {
+                    for x in 0..c.w {
+                        let xf = x as f64;
+                        c.dot(xf, h * 0.77 + (xf * 0.08 + t * 0.2).sin() * 2.0, accent);
+                    }
+                }
             }
             "lanterns" => {
                 for i in 0..7 {
                     let phase = i as f64;
                     let x = w * (0.12 + i as f64 * 0.125) + (t * 0.3 + phase).sin() * 1.4;
-                    let y = h * (0.22 + (i % 3) as f64 * 0.16) + (t * 0.25 + phase).sin() * 2.0;
+                    let response = if i == 3 && signals.celebration > 0.0 {
+                        signals.celebration * h * if signals.sleep_response { 0.04 } else { -0.04 }
+                    } else {
+                        0.0
+                    };
+                    let y = h * (0.22 + (i % 3) as f64 * 0.16)
+                        + (t * 0.25 + phase).sin() * 2.0
+                        + response;
                     c.ellipse(x, y, w * 0.028, h * 0.065, accent);
                     c.line(x, y + h * 0.065, x, y + h * 0.1, bark);
                     c.line(
@@ -261,7 +289,7 @@ impl Scene for ThemeScene<'_> {
                         tips.push((ex, ey));
                         if blossoms {
                             for n in 0..10 {
-                                let phase = ((b.seed + n * 37) % 127) as f64;
+                                let phase = (b.seed.wrapping_add(n * 37) % 127) as f64;
                                 c.dot(
                                     ex + phase.sin() * 3.7,
                                     ey + (phase * 0.73).cos() * 3.0,
@@ -320,7 +348,19 @@ impl Scene for ThemeScene<'_> {
                                 }
                             }
                             "yuki" => {
-                                c.line(*x - 2.0, *y - 1.0, *x + 3.0, *y - 1.0, accent);
+                                let slide = if signals.celebration > 0.0 && !signals.sleep_response
+                                {
+                                    signals.celebration * 2.0
+                                } else {
+                                    0.0
+                                };
+                                c.line(
+                                    *x - 2.0,
+                                    *y - 1.0 + slide,
+                                    *x + if resting { 4.0 } else { 3.0 },
+                                    *y - 1.0 + slide,
+                                    accent,
+                                );
                             }
                             _ => {}
                         }
@@ -329,15 +369,22 @@ impl Scene for ThemeScene<'_> {
                 for x in 0..c.w {
                     c.dot(x as f64, h * 0.9 + (x as f64 / w * 6.0).sin(), bark);
                 }
+                tips.retain(|(x, y)| *x >= 0.0 && *x < w && *y >= 0.0 && *y < h * 0.9);
                 if a.motion == "full" && !tips.is_empty() {
-                    let count = if a.theme == "moonlight" { 4 } else { 22 };
+                    let count = if a.theme == "moonlight" {
+                        4
+                    } else if signals.celebration > 0.0 {
+                        12
+                    } else {
+                        22
+                    };
                     for i in 0..count {
                         let origin = tips[(i * 11) % tips.len()];
                         let age = (t * 0.13 + i as f64 * 0.31) % 1.0;
                         let x = origin.0 + age * w * 0.15 + (t * 0.7 + i as f64).sin() * age * 3.0;
-                        let y = origin.1 + age * h * 0.65;
-                        if y < h * 0.9 {
-                            c.dot(x, y, accent);
+                        let y = (origin.1 + age * h * 0.85).min(h * 0.9);
+                        if age < 0.96 {
+                            c.dot(x, y, if i % 4 == 0 { bark } else { accent });
                             if a.theme == "yuki" {
                                 c.dot(x + 1.0, y, accent);
                             }
@@ -345,15 +392,26 @@ impl Scene for ThemeScene<'_> {
                     }
                 }
                 if a.theme == "moonlight" || signals.all_sleeping {
-                    c.ellipse(w * 0.8, h * 0.16, w * 0.05, h * 0.065, accent);
+                    c.ellipse(
+                        w * 0.8,
+                        h * 0.16,
+                        w * 0.05,
+                        h * 0.065,
+                        if resting { bark } else { accent },
+                    );
                     c.ellipse(w * 0.82, h * 0.15, w * 0.042, h * 0.06, bark);
                 }
-                if signals.celebration > 0.0 {
+                if signals.celebration > 0.0 && !tips.is_empty() {
                     for i in 0..10 {
                         let origin = tips[i * 5 % tips.len()];
                         c.dot(
                             origin.0 + (i as f64).sin() * signals.celebration * 6.0,
-                            origin.1 + signals.celebration * 8.0,
+                            origin.1
+                                + if signals.sleep_response {
+                                    signals.celebration * 8.0
+                                } else {
+                                    (i as f64).cos() * signals.celebration * 2.0
+                                },
                             accent,
                         );
                     }

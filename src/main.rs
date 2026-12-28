@@ -172,9 +172,15 @@ fn run(cli: Cli) -> Result<i32> {
             let p = store.add(&path)?;
             emit(&serde_json::json!({"schema":1,"project":p}))?;
         }
-        Some(Cmd::Scan | Cmd::Audit) => {
+        Some(Cmd::Scan) => {
             let scans: Vec<_> = store.projects()?.iter().map(scan::scan).collect();
             emit(&serde_json::json!({"schema":1,"projects":scans}))?;
+        }
+        Some(Cmd::Audit) => {
+            let scans: Vec<_> = store.projects()?.iter().map(scan::scan).collect();
+            emit(
+                &serde_json::json!({"schema":1,"projects":scans,"snapshots":lifecycle::snapshots(&store)?,"capability":if lifecycle::supported(){"Linux ext4/tmpfs guards; actual filesystem checked during review"}else{"Inspection only"}}),
+            )?;
         }
         Some(Cmd::Inspect { project }) => {
             let p = store.resolve(&project)?;
@@ -273,7 +279,11 @@ fn run(cli: Cli) -> Result<i32> {
             let proposed = lifecycle::recovery(&store, &project, false)?;
             emit(&proposed)?;
             if confirm("recover")? {
-                emit(&lifecycle::recovery(&store, &project, true)?)?;
+                emit(&lifecycle::recovery_exact(
+                    &store,
+                    &project,
+                    &proposed.snapshot,
+                )?)?;
             } else {
                 return Ok(130);
             }

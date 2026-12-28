@@ -13,6 +13,16 @@ pub struct Dir {
     fd: OwnedFd,
 }
 impl Dir {
+    pub fn entries(&self) -> Result<Vec<(std::ffi::OsString, bool)>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(self.path())? {
+            let e = e?;
+            let name = e.file_name();
+            let stat = rfs::statat(&self.fd, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            out.push((name, stat.st_mode & 0o170000 == 0o040000));
+        }
+        Ok(out)
+    }
     pub fn open(path: &Path) -> Result<Self> {
         if !path.is_absolute() {
             bail!("Directory capability requires an absolute path");
@@ -200,6 +210,7 @@ fn purge_contents(dir: &Dir, device: u64, checkpoint: &impl Fn(&str) -> Result<(
                 AtFlags::empty()
             },
         )?;
+        checkpoint("unlinked")?;
     }
     dir.sync()?;
     Ok(())
@@ -237,6 +248,9 @@ pub fn tree(dir: &Dir) -> Result<Tree> {
         let mut entries = fs::read_dir(d.path())?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
+            if crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("Cancelled during inventory");
+            }
             *count += 1;
             if *count > 100_000 {
                 bail!("Inventory limit exceeded");
@@ -284,6 +298,9 @@ pub fn tree(dir: &Dir) -> Result<Tree> {
                     let mut file = fs::File::from(fd);
                     let mut chunk = [0; 65536];
                     loop {
+                        if crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                            bail!("Cancelled during inventory");
+                        }
                         let n = file.read(&mut chunk)?;
                         if n == 0 {
                             break;

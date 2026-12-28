@@ -100,6 +100,11 @@ pub fn save(
     let tx = store.db.unchecked_transaction()?;
     tx.execute("INSERT INTO snapshots(id,project_id,state,manifest_digest,created_at) VALUES (?1,?2,?3,?4,datetime('now')) ON CONFLICT(id) DO UPDATE SET state=excluded.state",params![s.id,s.project_id,s.state,s.manifest_digest])?;
     tx.execute("INSERT INTO snapshot_records(snapshot_id,document) VALUES (?1,?2) ON CONFLICT(snapshot_id) DO UPDATE SET document=excluded.document",params![s.id,serde_json::to_string(s)?])?;
+    tx.execute("INSERT INTO items(snapshot_id,relative_path,private_path,tree_digest,bytes,phase) SELECT ?1,'node_modules',?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM items WHERE snapshot_id=?1)",params![s.id,private_path(store,s)?.to_string_lossy(),s.tree_digest,s.bytes,s.state])?;
+    tx.execute(
+        "UPDATE items SET phase=?1 WHERE snapshot_id=?2",
+        params![s.state, s.id],
+    )?;
     tx.execute(
         "UPDATE projects SET state=?1 WHERE id=?2",
         params![state, s.project_id],
@@ -119,7 +124,7 @@ pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
     }
     let project = store.resolve(id)?;
     let report = scan::scan(&project);
-    if !report.blockers.is_empty() {
+    if !report.blockers.is_empty() && kind != "recover" {
         bail!("Safety refusal: {}", report.blockers.join("; "));
     }
     if scan::identity(&project.root)? != project.identity {
@@ -142,8 +147,14 @@ pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
             bytes: report.logical_bytes.context("Size unknown")?,
             created: now(),
         }
+    } else if kind == "recover" {
+        let _ = recovery(store, id, false)?;
+        active(store, &project.id)?.context("No pending snapshot")?
     } else if ["wake", "rehearse", "reclaim"].contains(&kind) {
         let s = active(store, &project.id)?.context("No active snapshot")?;
+        if kind == "rehearse" && s.state == "regenerable" {
+            bail!("Purged contents cannot be rehearsed; use wake to regenerate");
+        }
         if !["sleeping", "rehearsed", "regenerable"].contains(&s.state.as_str()) {
             bail!("Snapshot is {}; use recover before wake", s.state);
         }
@@ -175,8 +186,23 @@ pub fn review(store: &Store, id: &str, kind: &str) -> Result<Plan> {
         kind
     };
     let mut warnings = report.warnings;
+    if kind == "recover" {
+        warnings.extend(report.blockers);
+        warnings.push("Reconcile the journal with verified file identities. Conflicts preserve both paths. This action records state and never deletes or overwrites project contents.".into());
+    }
     if ["rehearse", "regenerate"].contains(&action) {
         warnings.push("NETWORK REQUIRED: npm ci --ignore-scripts --no-audit --no-fund in a fresh private staging directory. Temporary installation and cache need additional disk space. No project config, tokens, private registries or lifecycle scripts are used.".into());
+    }
+    if action == "regenerate" {
+        let r = crate::npm::historical_receipt(store, &snapshot)?;
+        warnings.push(format!(
+            "Recorded restoration requires Node {}, npm {}, platform {}. Paths: {} and {}",
+            r.toolchain.node,
+            r.toolchain.npm,
+            r.toolchain.platform,
+            r.toolchain.node_path.display(),
+            r.toolchain.npm_path.display()
+        ));
     }
     if action == "reclaim" {
         let proof = crate::npm::receipt(store, &snapshot)?;
@@ -212,6 +238,7 @@ pub fn execute_with_checkpoint(
 ) -> Result<Receipt> {
     checkpoint("reviewed")?;
     match plan.kind.as_str() {
+        "recover" => return recovery_exact(store, &plan.project.id, &plan.snapshot.id),
         "reclaim" => return crate::npm::reclaim(store, &plan.project.id, &plan.snapshot.id),
         "regenerate" => return crate::npm::regenerate(store, &plan.project.id, &plan.snapshot.id),
         "rehearse" => {
@@ -243,11 +270,22 @@ pub fn execute_with_checkpoint(
 pub fn recovery(store: &Store, id: &str, commit: bool) -> Result<Receipt> {
     #[cfg(target_os = "linux")]
     {
-        native::recovery(store, id, commit)
+        native::recovery(store, id, commit, None)
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (store, id, commit);
+        bail!("Inspection only on this platform")
+    }
+}
+pub fn recovery_exact(store: &Store, id: &str, expected: &str) -> Result<Receipt> {
+    #[cfg(target_os = "linux")]
+    {
+        native::recovery(store, id, true, Some(expected))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (store, id, expected);
         bail!("Inspection only on this platform")
     }
 }
@@ -445,10 +483,18 @@ pub(crate) mod native {
             },
         }
     }
-    pub fn recovery(store: &Store, id: &str, commit: bool) -> Result<Receipt> {
+    pub fn recovery(
+        store: &Store,
+        id: &str,
+        commit: bool,
+        expected: Option<&str>,
+    ) -> Result<Receipt> {
         let p = store.resolve(id)?;
         let _lock = lock(store, &p.id)?;
         let mut s = active(store, &p.id)?.context("No pending snapshot")?;
+        if expected.is_some_and(|id| id != s.id) {
+            bail!("Reviewed snapshot changed before recovery");
+        }
         if !["moving", "restoring", "reclaiming", "needs-recovery"].contains(&s.state.as_str()) {
             bail!("Snapshot has no interrupted rename to reconcile");
         }
@@ -590,5 +636,51 @@ mod tests {
         fs::write(p.root.join("node_modules/demo/index.js"), "edited").unwrap();
         assert!(execute(&s, &plan).is_err());
         assert!(p.root.join("node_modules").exists());
+    }
+    #[test]
+    fn held_writer_and_concurrent_operation_are_refused() {
+        let (_t, s, p) = setup();
+        let plan = review(&s, &p.id, "sleep").unwrap();
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .open(p.root.join("node_modules/demo/index.js"))
+            .unwrap();
+        assert!(execute(&s, &plan).is_err());
+        drop(writer);
+        let lock = native::lock(&s, &p.id).unwrap();
+        assert!(execute(&s, &plan).is_err());
+        drop(lock);
+        assert!(p.root.join("node_modules").exists());
+    }
+    #[test]
+    fn root_swap_and_recovery_conflicts_preserve_all_files() {
+        let (_t, s, p) = setup();
+        let plan = review(&s, &p.id, "sleep").unwrap();
+        let old = p.root.with_extension("old");
+        fs::rename(&p.root, &old).unwrap();
+        fs::create_dir(&p.root).unwrap();
+        assert!(execute(&s, &plan).is_err());
+        fs::remove_dir(&p.root).unwrap();
+        fs::rename(&old, &p.root).unwrap();
+        assert!(
+            execute_with_checkpoint(&s, &plan, |phase| if phase == "rename" {
+                bail!("stop after move")
+            } else {
+                Ok(())
+            })
+            .is_err()
+        );
+        fs::create_dir(p.root.join("node_modules")).unwrap();
+        fs::write(p.root.join("node_modules/replacement.txt"), "keep").unwrap();
+        assert!(recovery(&s, &p.id, true).is_err());
+        assert_eq!(
+            fs::read_to_string(p.root.join("node_modules/replacement.txt")).unwrap(),
+            "keep"
+        );
+        assert!(
+            private_path(&s, &active(&s, &p.id).unwrap().unwrap())
+                .unwrap()
+                .exists()
+        );
     }
 }

@@ -102,6 +102,8 @@ impl Drop for Guard {
     }
 }
 enum WorkerEvent {
+    Added(std::result::Result<Project, String>),
+    Information(std::result::Result<String, String>),
     Scanned(Vec<Scan>),
     Reviewed(Box<std::result::Result<crate::lifecycle::Plan, String>>),
     Finished(
@@ -111,6 +113,16 @@ enum WorkerEvent {
 }
 #[derive(Default)]
 struct App {
+    command_palette: bool,
+    command_query: String,
+    command_index: usize,
+    adding: bool,
+    add_path: String,
+    info: Option<String>,
+    return_picker: bool,
+    mutating: bool,
+    cancelled: bool,
+    exit_recovery: bool,
     projects: Vec<Project>,
     reports: Vec<Scan>,
     selected: usize,
@@ -138,15 +150,68 @@ struct App {
     focused: bool,
     log: Vec<String>,
     celebration: Option<Instant>,
+    last_sleep: bool,
     confirmation: String,
     review_scroll: u16,
 }
 impl App {
+    fn start_add(&mut self, store: &Store) {
+        if self.job.is_some() {
+            self.status = "Wait for the current job before adding a root".into();
+            return;
+        }
+        let home = store.home.clone();
+        let path = std::path::PathBuf::from(&self.add_path);
+        let (tx, rx) = sync_channel(1);
+        self.job = Some(rx);
+        self.adding = false;
+        self.status = "Registering the explicit project root…".into();
+        thread::spawn(move || {
+            let result = Store::at(home)
+                .and_then(|s| s.add(&path))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerEvent::Added(result));
+        });
+    }
+    fn start_info(&mut self, store: &Store, kind: &str) {
+        if self.job.is_some() {
+            self.status = "Wait for the current job before opening details".into();
+            return;
+        }
+        let Some(index) = self.focused() else {
+            return;
+        };
+        let root = self.projects[index].root.clone();
+        let home = store.home.clone();
+        let kind = kind.to_string();
+        let (tx, rx) = sync_channel(1);
+        self.job = Some(rx);
+        self.status = "Loading read-only details…".into();
+        thread::spawn(move || {
+            let result = (|| -> Result<String> {
+                if kind == "git" {
+                    Ok(format!(
+                        "GIT DETAILS\n{}\n{}",
+                        safe_text(&root.display().to_string()),
+                        serde_json::to_string_pretty(&crate::git::inspect(&root))?
+                    ))
+                } else {
+                    Ok(serde_json::to_string_pretty(
+                        &Store::at(home)?.history(None)?,
+                    )?)
+                }
+            })()
+            .map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::Information(result));
+        });
+    }
     fn start_scan(&mut self) {
         if self.job.is_some() {
             return;
         }
         let projects = self.projects.clone();
+        crate::npm::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.mutating = false;
         let (tx, rx) = sync_channel(1);
         self.scan_id += 1;
         self.status = format!(
@@ -156,7 +221,11 @@ impl App {
         );
         self.job = Some(rx);
         thread::spawn(move || {
-            let reports = projects.iter().map(scan::scan).collect();
+            let reports = projects
+                .iter()
+                .take_while(|_| !crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed))
+                .map(scan::scan)
+                .collect();
             let _ = tx.send(WorkerEvent::Scanned(reports));
         });
     }
@@ -191,6 +260,7 @@ impl App {
             return;
         };
         let home = store.home.clone();
+        self.mutating = true;
         let cancel = self.cancellation.clone();
         cancel.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::npm::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -223,6 +293,28 @@ impl App {
     fn poll(&mut self) {
         let result = self.job.as_ref().map(|rx| rx.try_recv());
         match result {
+            Some(Ok(WorkerEvent::Added(result))) => {
+                self.job = None;
+                match result {
+                    Ok(p) => {
+                        if !self.projects.iter().any(|old| old.id == p.id) {
+                            self.projects.push(p);
+                        }
+                        self.selected = self.projects.len().saturating_sub(1);
+                        self.start_scan();
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            Some(Ok(WorkerEvent::Information(result))) => {
+                self.job = None;
+                self.info = Some(match result {
+                    Ok(text) => text,
+                    Err(e) => e,
+                });
+                self.review_scroll = 0;
+                self.status = "Read-only details ready".into();
+            }
             Some(Ok(WorkerEvent::Scanned(reports))) => {
                 self.reports = reports;
                 self.job = None;
@@ -248,19 +340,36 @@ impl App {
                 }
                 self.status = match result {
                     Ok(r) => {
-                        self.celebration = Some(Instant::now());
+                        self.exit_recovery = self.projects.iter().any(|p| {
+                            ["needs-recovery", "moving", "restoring", "reclaiming"]
+                                .contains(&p.state.as_str())
+                        });
+                        if ["awake", "sleeping"].contains(&r.state.as_str()) {
+                            self.celebration = Some(Instant::now());
+                            self.last_sleep = r.state == "sleeping";
+                        }
                         format!(
                             "{} · snapshot {} · {} B freed",
                             r.state, r.snapshot, r.freed_bytes
                         )
                     }
-                    Err(e) => e,
+                    Err(e) => {
+                        if e.contains("Recovery required") {
+                            self.exit_recovery = true;
+                        }
+                        e
+                    }
                 };
                 self.log.push(self.status.clone());
+                if self.log.len() > 200 {
+                    self.log.remove(0);
+                }
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.job = None;
-                self.status = "Scan worker stopped; no project changes were made".into();
+                self.exit_recovery |= self.mutating;
+                self.status =
+                    "Worker stopped unexpectedly; inspect activity and dormant recover".into();
             }
             _ => {}
         }
@@ -295,6 +404,18 @@ pub fn run(
     }
     let projects = store.projects()?;
     config.appearance.no_color = std::env::var_os("NO_COLOR").is_some();
+    let terminal = std::env::var("TERM").unwrap_or_default();
+    let color = std::env::var("COLORTERM").unwrap_or_default();
+    config.appearance.color_depth = if color.contains("truecolor")
+        || color.contains("24bit")
+        || std::env::var_os("WT_SESSION").is_some()
+    {
+        24
+    } else if terminal.contains("256color") {
+        256
+    } else {
+        16
+    };
     let splash_file = store.home.join("splash-complete");
     let play_splash = !ambient
         && config.appearance.motion == "full"
@@ -332,8 +453,19 @@ pub fn run(
         focused: true,
         log: vec![],
         celebration: None,
+        last_sleep: false,
         confirmation: String::new(),
         review_scroll: 0,
+        command_palette: false,
+        command_query: String::new(),
+        command_index: 0,
+        adding: false,
+        add_path: String::new(),
+        info: None,
+        return_picker: false,
+        mutating: false,
+        cancelled: false,
+        exit_recovery: false,
     };
     enable_raw_mode()?;
     let _guard = Guard;
@@ -350,7 +482,11 @@ pub fn run(
         previous(info);
     }));
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    app.start_scan();
+    if !ambient {
+        app.start_scan();
+    } else {
+        app.status = "Ambient preview · q exit · t themes".into();
+    }
     let start = Instant::now();
     loop {
         app.poll();
@@ -366,7 +502,7 @@ pub fn run(
         } else {
             start.elapsed().as_secs_f64()
         };
-        terminal.draw(|frame| draw(frame, &app, &config.appearance, time))?;
+        terminal.draw(|frame| paint(frame, &app, &config.appearance, time))?;
         let delay = if config.appearance.motion == "full" && !app.paused && app.focused {
             Duration::from_millis(1000 / config.appearance.fps.clamp(1, 24) as u64)
         } else {
@@ -391,8 +527,15 @@ pub fn run(
                 let _ = std::fs::write(&splash_file, b"1");
                 continue;
             }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
+                app.command_palette = true;
+                app.command_query.clear();
+                app.command_index = 0;
+                continue;
+            }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
                 if app.job.is_some() {
+                    app.cancelled = true;
                     app.exiting = true;
                     app.cancellation
                         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -402,6 +545,51 @@ pub fn run(
                 } else {
                     break;
                 }
+            }
+            if app.command_palette {
+                match key.code {
+                    KeyCode::Esc => app.command_palette = false,
+                    KeyCode::Backspace => {
+                        app.command_query.pop();
+                        app.command_index = 0;
+                    }
+                    KeyCode::Up => app.command_index = app.command_index.saturating_sub(1),
+                    KeyCode::Down => {
+                        app.command_index = (app.command_index + 1)
+                            .min(commands(&app.command_query).len().saturating_sub(1))
+                    }
+                    KeyCode::Char(c) => {
+                        app.command_query.push(c);
+                        app.command_index = 0;
+                    }
+                    KeyCode::Enter => {
+                        if let Some(command) = commands(&app.command_query).get(app.command_index) {
+                            app.command_palette = false;
+                            dispatch(&mut app, store, config, command, time);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if app.return_picker {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('t') => {
+                        app.return_picker = false;
+                        app.ambient = false;
+                        app.picker = true;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        config.appearance.theme =
+                            crate::scenes::next(&config.appearance.theme, -1, "")
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        config.appearance.theme =
+                            crate::scenes::next(&config.appearance.theme, 1, "")
+                    }
+                    _ => {}
+                }
+                continue;
             }
             if app.picker {
                 if app.theme_input {
@@ -440,7 +628,14 @@ pub fn run(
                     }
                     KeyCode::Char('/') => app.theme_input = true,
                     KeyCode::Char('b') => {
-                        app.splash = Some(Instant::now());
+                        if config.appearance.motion != "off" {
+                            app.splash = Some(Instant::now());
+                        }
+                    }
+                    KeyCode::Char('v') => {
+                        app.picker = false;
+                        app.ambient = true;
+                        app.return_picker = true;
                     }
                     KeyCode::Char('o') => config.appearance.motion = "off".into(),
                     KeyCode::Char('r') => {
@@ -463,6 +658,31 @@ pub fn run(
                         config.appearance.high_contrast = !config.appearance.high_contrast
                     }
                     KeyCode::Char('a') => config.appearance.art = !config.appearance.art,
+                    _ => {}
+                }
+                continue;
+            }
+            if app.adding {
+                match key.code {
+                    KeyCode::Esc => app.adding = false,
+                    KeyCode::Backspace => {
+                        app.add_path.pop();
+                    }
+                    KeyCode::Enter => app.start_add(store),
+                    KeyCode::Char(c) => app.add_path.push(c),
+                    _ => {}
+                }
+                continue;
+            }
+            if app.info.is_some() {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.info = None,
+                    KeyCode::Up => app.review_scroll = app.review_scroll.saturating_sub(1),
+                    KeyCode::Down => app.review_scroll = app.review_scroll.saturating_add(1),
+                    KeyCode::Char('t') => {
+                        app.prior = config.appearance.clone();
+                        app.picker = true;
+                    }
                     _ => {}
                 }
                 continue;
@@ -525,6 +745,7 @@ pub fn run(
             match key.code {
                 KeyCode::Char('q') => {
                     if app.job.is_some() {
+                        app.cancelled = true;
                         app.exiting = true;
                         app.cancellation
                             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -564,11 +785,85 @@ pub fn run(
                 KeyCode::Char('w') => app.start_review(store, "wake"),
                 KeyCode::Char('e') => app.start_review(store, "rehearse"),
                 KeyCode::Char('d') => app.start_review(store, "reclaim"),
+                KeyCode::Char('g') => app.start_info(store, "git"),
+                KeyCode::Char('n') => {
+                    app.adding = true;
+                    app.add_path.clear();
+                }
                 _ => {}
             }
         }
     }
+    if app.exit_recovery {
+        bail!("Recovery required: run dormant recover before another mutation");
+    }
+    if app.cancelled {
+        bail!("Cancelled cleanly at a safe checkpoint");
+    }
     Ok(())
+}
+const COMMANDS: [&str; 14] = [
+    "Projects",
+    "Add project",
+    "Sleep review",
+    "Wake review",
+    "Rehearse review",
+    "Reclaim review",
+    "Recovery review",
+    "Storage",
+    "Activity",
+    "Settings / themes",
+    "Git details",
+    "Ambient",
+    "Pause motion",
+    "Help",
+];
+fn commands(query: &str) -> Vec<&'static str> {
+    COMMANDS
+        .iter()
+        .filter(|c| c.to_lowercase().contains(&query.to_lowercase()))
+        .copied()
+        .collect()
+}
+fn dispatch(app: &mut App, store: &Store, config: &mut Config, command: &str, time: f64) {
+    if command != "Settings / themes" {
+        app.review = false;
+        app.info = None;
+        app.adding = false;
+        if app.picker {
+            config.appearance = app.prior.clone();
+            app.picker = false;
+        }
+    }
+    match command {
+        "Projects" => app.page = 0,
+        "Add project" => {
+            app.adding = true;
+            app.add_path.clear();
+        }
+        "Sleep review" => app.start_review(store, "sleep"),
+        "Wake review" => app.start_review(store, "wake"),
+        "Rehearse review" => app.start_review(store, "rehearse"),
+        "Reclaim review" => app.start_review(store, "reclaim"),
+        "Recovery review" => app.start_review(store, "recover"),
+        "Storage" => app.page = 1,
+        "Activity" => {
+            app.page = 2;
+            app.start_info(store, "history");
+        }
+        "Settings / themes" => {
+            app.prior = config.appearance.clone();
+            app.picker = true;
+        }
+        "Git details" => app.start_info(store, "git"),
+        "Ambient" => app.ambient = !app.ambient,
+        "Pause motion" => {
+            app.pause_time = time;
+            app.paused = !app.paused;
+        }
+        "Help" => app.help = true,
+        _ => {}
+    }
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
@@ -623,19 +918,27 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                 Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("    /    {}    ·    DEVELOPMENT", a.theme),
+                format!(
+                    "    /    {}    ·    v{}",
+                    a.theme,
+                    env!("CARGO_PKG_VERSION")
+                ),
                 Style::default().fg(p.muted),
             ),
         ])),
         layout[0],
     );
     let wide = area.width >= 110 && area.height >= 36;
-    let show_art = a.art && (wide || app.ambient);
+    let show_art = a.art && ((area.width >= 78 && area.height >= 24) || app.ambient);
+    let art_share = if wide { 46 } else { 32 };
     let body = if app.ambient {
         layout[1]
     } else if show_art {
-        Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
-            .split(layout[1])[1]
+        Layout::horizontal([
+            Constraint::Percentage(art_share),
+            Constraint::Percentage(100 - art_share),
+        ])
+        .split(layout[1])[1]
     } else {
         layout[1]
     };
@@ -643,8 +946,11 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         let art = if app.ambient {
             layout[1]
         } else {
-            Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
-                .split(layout[1])[0]
+            Layout::horizontal([
+                Constraint::Percentage(art_share),
+                Constraint::Percentage(100 - art_share),
+            ])
+            .split(layout[1])[0]
         };
         use crate::scenes::Scene;
         let sleeping = !app.projects.is_empty()
@@ -652,16 +958,20 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                 .projects
                 .iter()
                 .all(|p| ["sleeping", "rehearsed", "regenerable"].contains(&p.state.as_str()));
-        let celebration = app
-            .celebration
-            .map(|at| at.elapsed().as_secs_f64())
-            .filter(|age| *age < 2.0)
-            .unwrap_or(0.0);
+        let celebration = if a.motion == "full" {
+            app.celebration
+                .map(|at| at.elapsed().as_secs_f64())
+                .filter(|age| *age < 2.0)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
         crate::scenes::ThemeScene(a).draw(
             art,
             time,
             a.seed,
             crate::scenes::Signals {
+                sleep_response: app.last_sleep,
                 all_sleeping: sleeping,
                 celebration,
                 ..Default::default()
@@ -699,7 +1009,52 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         ]),
         layout[2],
     );
-    if app.picker {
+    if app.command_palette {
+        let modal = center(area, 64, 21);
+        frame.render_widget(Clear, modal);
+        let mut lines = vec![
+            Line::styled("COMMANDS", Style::default().fg(p.accent)),
+            Line::raw(format!("Search: {}_", safe_text(&app.command_query))),
+            Line::raw(""),
+        ];
+        let visible = modal.height.saturating_sub(7) as usize;
+        let first = app.command_index.saturating_sub(visible.saturating_sub(1));
+        for (i, command) in commands(&app.command_query)
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+        {
+            lines.push(Line::styled(
+                format!(
+                    "{} {command}",
+                    if i == app.command_index { "›" } else { " " }
+                ),
+                Style::default().fg(if i == app.command_index {
+                    p.accent
+                } else {
+                    p.text
+                }),
+            ));
+        }
+        frame.render_widget(
+            Paragraph::new(lines).block(
+                Block::bordered()
+                    .padding(ratatui::widgets::Padding::uniform(1))
+                    .style(Style::default().bg(p.bg)),
+            ),
+            modal,
+        );
+        frame.render_widget(
+            Paragraph::new(safe_text(&app.status)).style(Style::default().bg(p.bg).fg(p.muted)),
+            Rect::new(
+                modal.x + 1,
+                modal.y + modal.height.saturating_sub(2),
+                modal.width.saturating_sub(2),
+                1,
+            ),
+        );
+    } else if app.picker {
         let modal = center(area, 65, 25);
         frame.render_widget(Clear, modal);
         let mut lines = vec![
@@ -715,6 +1070,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             )),
         ];
         for (i, id) in crate::scenes::IDS.iter().enumerate() {
+            if modal.height < 23 && *id != a.theme {
+                continue;
+            }
             if format!("{} {}", id, crate::scenes::NAMES[i])
                 .to_lowercase()
                 .contains(&app.theme_query.to_lowercase())
@@ -743,8 +1101,8 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                 "↑ ↓ preview · Enter save · Esc cancel",
                 Style::default().fg(p.accent),
             ),
-            Line::raw("b replay splash · o motion off · / search"),
-            Line::raw("Running jobs continue behind this picker."),
+            Line::raw("b splash · o motion off · / search · v full preview"),
+            Line::raw(safe_text(&app.status)),
         ]);
         frame.render_widget(
             Paragraph::new(lines).block(
@@ -752,6 +1110,34 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                     .padding(ratatui::widgets::Padding::uniform(1))
                     .style(Style::default().bg(p.bg).fg(p.text)),
             ),
+            modal,
+        );
+        frame.render_widget(
+            Paragraph::new(safe_text(&app.status)).style(Style::default().bg(p.bg).fg(p.muted)),
+            Rect::new(
+                modal.x + 1,
+                modal.y + modal.height.saturating_sub(2),
+                modal.width.saturating_sub(2),
+                1,
+            ),
+        );
+    } else if app.adding {
+        let modal = center(area, 75, 10);
+        frame.render_widget(Clear, modal);
+        frame.render_widget(Paragraph::new(format!("ADD A PROJECT\n\nOnly this explicit root will be registered.\n\n{}_\n\nEnter register · Esc cancel · Ctrl+P commands",safe_text(&app.add_path))).wrap(Wrap{trim:false}).block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
+    } else if let Some(info) = &app.info {
+        let modal = center(area, 90, 30);
+        frame.render_widget(Clear, modal);
+        let lines: Vec<Line> = info.lines().map(|s| Line::raw(safe_text(s))).collect();
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((app.review_scroll, 0))
+                .block(
+                    Block::bordered()
+                        .padding(ratatui::widgets::Padding::uniform(1))
+                        .style(Style::default().bg(p.bg).fg(p.text)),
+                ),
             modal,
         );
     } else if app.review {
@@ -816,6 +1202,99 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         frame.render_widget(Clear, modal);
         frame.render_widget(Paragraph::new("KEYS\n\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            review sleep / wake\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       safe exit / cancel job\n\nAdd projects: dormant add <path>\nRecovery: dormant recover\nMutations require review and platform support.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
     }
+}
+fn paint(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
+    draw(frame, app, a, time);
+    if a.color_depth != 24 || a.no_color {
+        for cell in &mut frame.buffer_mut().content {
+            let fg = adapt_color(cell.fg, a.color_depth, a.no_color);
+            let bg = adapt_color(cell.bg, a.color_depth, a.no_color);
+            cell.set_fg(fg).set_bg(bg);
+        }
+    }
+}
+fn adapt_color(color: Color, depth: u16, no_color: bool) -> Color {
+    if no_color {
+        return Color::Reset;
+    }
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    if depth == 256 {
+        let cube = |v: u8| ((v as u16 + 25) / 51).min(5) as u8;
+        return Color::Indexed(16 + 36 * cube(r) + 6 * cube(g) + cube(b));
+    }
+    let colors = [
+        (0, 0, 0),
+        (128, 0, 0),
+        (0, 128, 0),
+        (128, 128, 0),
+        (0, 0, 128),
+        (128, 0, 128),
+        (0, 128, 128),
+        (192, 192, 192),
+        (128, 128, 128),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (0, 0, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    let index = colors
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (rr, gg, bb))| {
+            (r as i32 - rr).pow(2) + (g as i32 - gg).pow(2) + (b as i32 - bb).pow(2)
+        })
+        .map(|(i, _)| i as u8)
+        .unwrap_or(7);
+    Color::Indexed(index)
+}
+/// Exact terminal-cell rendering of a real, read-only fixture review for documentation.
+pub fn export_review_svg(plan: &crate::lifecycle::Plan, a: &Appearance) -> Result<String> {
+    let app = App {
+        projects: vec![plan.project.clone()],
+        review: true,
+        plan: Some(plan.clone()),
+        status: "Disposable fixture review · no operation committed".into(),
+        ..Default::default()
+    };
+    let backend = ratatui::backend::TestBackend::new(136, 42);
+    let mut terminal = Terminal::new(backend)?;
+    terminal.draw(|f| paint(f, &app, a, 0.0))?;
+    let buffer = terminal.backend().buffer();
+    fn escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+    let mut svg = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1240\" height=\"700\" viewBox=\"0 0 1240 700\"><rect width=\"1240\" height=\"700\" fill=\"#100f14\"/><g font-family=\"DejaVu Sans Mono,monospace\" font-size=\"14\">",
+    );
+    for y in 0..42 {
+        for x in 0..136 {
+            let cell = &buffer[(x, y)];
+            if cell.symbol().trim().is_empty() {
+                continue;
+            }
+            let color = match cell.fg {
+                Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                _ => "#ede4e7".into(),
+            };
+            svg.push_str(&format!(
+                "<text x=\"{}\" y=\"{}\" fill=\"{}\">{}</text>",
+                8 + x as usize * 9,
+                20 + y as usize * 16,
+                color,
+                escape(cell.symbol())
+            ));
+        }
+    }
+    svg.push_str("</g></svg>");
+    Ok(svg)
 }
 fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
     let chunks = Layout::vertical([
@@ -985,7 +1464,7 @@ mod tests {
     #[test]
     fn scenes_are_deterministic_and_clipped() {
         for (w, h) in [(136, 42), (80, 24), (56, 20)] {
-            for theme in ["sakura", "yuki"] {
+            for theme in crate::scenes::IDS {
                 let a = Appearance {
                     theme: theme.into(),
                     ..Default::default()
@@ -1014,5 +1493,66 @@ mod tests {
         draw_scene(rect, 0.0, &a, &mut x);
         draw_scene(rect, 400.0, &a, &mut y);
         assert_eq!(x, y);
+    }
+    #[test]
+    fn picker_does_not_replace_running_job_or_focus() {
+        let (tx, rx) = sync_channel(1);
+        let mut app = App {
+            picker: true,
+            selected: 3,
+            scan_id: 42,
+            job: Some(rx),
+            ..Default::default()
+        };
+        tx.send(WorkerEvent::Scanned(vec![])).unwrap();
+        app.poll();
+        assert!(app.picker);
+        assert_eq!(app.selected, 3);
+        assert_eq!(app.scan_id, 42);
+        assert!(app.status.contains("complete"));
+    }
+    #[test]
+    fn modals_survive_resize_and_stay_above_art() {
+        let app = App {
+            picker: true,
+            review: true,
+            status: "Background job completed".into(),
+            ..Default::default()
+        };
+        for (w, h) in [(136, 42), (80, 24), (56, 20)] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|f| paint(f, &app, &Appearance::default(), 0.0))
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert!(text.contains("APPEARANCE"));
+            assert!(text.contains("Background job completed"));
+        }
+        assert!(app.picker && app.review);
+    }
+    #[test]
+    fn no_color_and_ascii_are_respected() {
+        let app = App::default();
+        let a = Appearance {
+            no_color: true,
+            glyphs: "ascii".into(),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| paint(f, &app, &a, 0.0)).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .all(|c| c.fg == Color::Reset && c.bg == Color::Reset)
+        );
     }
 }

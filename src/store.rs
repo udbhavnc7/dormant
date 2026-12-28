@@ -120,6 +120,8 @@ impl Store {
 #[serde(default)]
 pub struct Appearance {
     #[serde(skip)]
+    pub color_depth: u16,
+    #[serde(skip)]
     pub no_color: bool,
     pub version: u8,
     pub theme: String,
@@ -134,6 +136,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            color_depth: 24,
             no_color: false,
             version: 1,
             theme: "sakura".into(),

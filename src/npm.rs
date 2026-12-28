@@ -106,6 +106,9 @@ pub fn approved_sources(root: &Path) -> Result<()> {
 pub fn receipt(store: &Store, snapshot: &Snapshot) -> Result<Rehearsal> {
     receipt_impl(store, snapshot, true)
 }
+pub fn historical_receipt(store: &Store, snapshot: &Snapshot) -> Result<Rehearsal> {
+    receipt_impl(store, snapshot, false)
+}
 fn receipt_impl(store: &Store, snapshot: &Snapshot, fresh: bool) -> Result<Rehearsal> {
     let (json,digest):(String,String)=store.db.query_row("SELECT result,evidence_digest FROM rehearsals WHERE snapshot_id=?1 ORDER BY verified_at DESC LIMIT 1",[&snapshot.id],|r|Ok((r.get(0)?,r.get(1)?))).context("No successful rehearsal is recorded")?;
     if scan::digest(json.as_bytes()) != digest {
@@ -332,7 +335,21 @@ mod native {
         lifecycle::save(store, &s, "reclaiming", "purge-intent", None)?;
         let result = (|| -> Result<()> {
             checkpoint("intent")?;
-            parent.purge_modules(&s.candidate_identity, &s.tree_digest, &checkpoint)?;
+            parent.purge_modules(&s.candidate_identity, &s.tree_digest, &|phase| {
+                if phase == "unlink" {
+                    lifecycle::save(store, &s, "reclaiming", "unlink-intent", None)?;
+                }
+                if phase == "unlinked" {
+                    lifecycle::save(
+                        store,
+                        &s,
+                        "reclaiming",
+                        "unlink-outcome",
+                        Some("observed removed"),
+                    )?;
+                }
+                checkpoint(phase)
+            })?;
             checkpoint("purged")?;
             lifecycle::save(
                 store,

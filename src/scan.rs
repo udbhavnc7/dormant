@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 #[cfg(not(target_os = "linux"))]
 use std::io::Read;
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -150,6 +150,9 @@ pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
         let mut entries = fs::read_dir(at)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
+            if crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                bail!("Cancelled during inventory");
+            }
             *count += 1;
             if *count > 100_000 {
                 bail!("Inventory limit exceeded");
@@ -185,6 +188,9 @@ pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
                 let mut file = fs::File::open(&p)?;
                 let mut buffer = [0; 65536];
                 loop {
+                    if crate::npm::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                        bail!("Cancelled during inventory");
+                    }
                     let n = file.read(&mut buffer)?;
                     if n == 0 {
                         break;
@@ -211,7 +217,7 @@ pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
 }
 
 pub fn scan(project: &Project) -> Scan {
-    let mut result = Scan { schema: 1, project: project.clone(), logical_bytes: None, tree_digest: None,
+    let mut result = Scan { git:Default::default(),items:vec![],schema: 1, project: project.clone(), logical_bytes: None, tree_digest: None,
         manifest_digest: None, blockers: vec![], warnings: vec!["Process activity is unknown; this is not proof of inactivity.".into()],
         protected: vec!["Source, manifests, lockfiles, Git metadata, secrets and all paths except top-level node_modules".into()], freed_bytes: 0 };
     if identity(&project.root).ok().as_deref() != Some(&project.identity) {
@@ -233,38 +239,81 @@ pub fn scan(project: &Project) -> Scan {
             Err(e) => result.blockers.push(format!("Candidate blocked: {e}")),
         }
     }
-    let git = Command::new("git")
-        .args(["-C"])
-        .arg(&project.root)
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        .output();
-    match git {
-        Ok(o) if o.status.success() => {
-            if !o.stdout.is_empty() {
-                result
-                    .warnings
-                    .push("Git has local changes; inspect with git status.".into());
-            }
-            let tracked = Command::new("git")
-                .arg("-C")
-                .arg(&project.root)
-                .args(["ls-files", "-z", "--", "node_modules"])
-                .output();
-            match tracked {
-                Ok(t) if t.status.success() && t.stdout.is_empty() => {}
-                _ => result
-                    .blockers
-                    .push("Tracked candidate content or unresolved Git identity".into()),
-            }
-            result
-                .warnings
-                .push("Upstream and unpushed commits have not been assessed.".into());
+    result.git = crate::git::inspect(&project.root);
+    result.blockers.extend(result.git.blockers.clone());
+    result.warnings.extend(result.git.warnings.clone());
+    #[cfg(target_os = "linux")]
+    if project.state == "awake" && result.tree_digest.is_some() {
+        if let Err(e) = crate::fs_guard::Dir::open(&project.root).and_then(|d| d.local_filesystem())
+        {
+            result.blockers.push(e.to_string());
         }
-        _ => result
-            .warnings
-            .push("Git status unavailable or root is not a repository.".into()),
+        if let Err(e) =
+            crate::lifecycle::native::writers(project, &project.root.join("node_modules"))
+        {
+            result.blockers.push(e.to_string());
+        }
+        if let Err(e) = crate::fs_guard::Dir::open(&project.root.join("node_modules"))
+            .and_then(|d| check_candidate(&d))
+        {
+            result.blockers.push(e.to_string());
+        }
     }
     #[cfg(not(target_os="linux"))]
     result.blockers.push("Inspection only on this platform. Safe mutations currently require local Linux filesystems with /proc and renameat2 support.".into());
+    result.items.push(crate::InventoryItem {
+        path: "source, Git, manifests, lockfiles, secrets and all other paths".into(),
+        classification: "Protected".into(),
+        logical_bytes: None,
+        allocated_bytes: None,
+        reason: "Outside the exact top-level candidate".into(),
+        evidence: vec![],
+        remediation: None,
+    });
+    result.items.push(crate::InventoryItem{path:"node_modules".into(),classification:if project.state!="awake"{"Protected"}else if !result.blockers.is_empty(){"Blocked"}else if result.logical_bytes.is_none(){"Unknown"}else{"Eligible"}.into(),logical_bytes:result.logical_bytes,allocated_bytes:None,reason:if project.state!="awake"{"Managed snapshot; inspect lifecycle evidence".into()}else if result.blockers.is_empty(){"Eligible for reviewed reversible quarantine only; regeneration is unproven until rehearsal".into()}else{result.blockers.join("; ")},evidence:result.manifest_digest.iter().chain(result.tree_digest.iter()).cloned().collect(),remediation:Some("Resolve blockers and rescan. No glob or force flag can bypass safety checks.".into())});
     result
+}
+
+#[cfg(target_os = "linux")]
+fn check_candidate(root: &crate::fs_guard::Dir) -> Result<()> {
+    fn walk(d: &crate::fs_guard::Dir, depth: usize, count: &mut usize) -> Result<()> {
+        if depth > 64 {
+            bail!("Candidate depth limit exceeded");
+        }
+        for (name, directory) in d.entries()? {
+            *count += 1;
+            if *count > 100_000 {
+                bail!("Candidate entry limit exceeded");
+            }
+            let text = name.to_string_lossy().to_lowercase();
+            if text.starts_with(".env")
+                || text == ".npmrc"
+                || [
+                    ".db",
+                    ".sqlite",
+                    ".sqlite3",
+                    ".onnx",
+                    ".safetensors",
+                    ".pt",
+                    ".vdi",
+                    ".vmdk",
+                    ".parquet",
+                ]
+                .iter()
+                .any(|s| text.ends_with(s))
+                || ["user_uploads", "datasets"].contains(&text.as_str())
+            {
+                bail!(
+                    "Suspicious private asset inside candidate: {}; manual review required",
+                    crate::safe_text(&text)
+                );
+            }
+            if directory {
+                walk(&d.child(&name)?, depth + 1, count)?;
+            }
+        }
+        Ok(())
+    }
+    let mut count = 0;
+    walk(root, 0, &mut count)
 }

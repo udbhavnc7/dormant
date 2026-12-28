@@ -134,6 +134,21 @@ fn user() -> Result<Vec<usize>> {
         Ok(data)
     }
 }
+// SYSTEM and local Administrators are privileged principals, not other users.
+// Both can already take ownership of files regardless of a user-only DACL.
+unsafe fn privileged(sid: Handle) -> Result<bool> {
+    unsafe {
+        let mut text = null_mut();
+        win(ConvertSidToStringSidW(sid, &mut text))?;
+        let _text = Local(text.cast());
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        Ok(value == "S-1-5-18" || value == "S-1-5-32-544")
+    }
+}
 fn single(name: &OsStr) -> Result<()> {
     let mut parts = Path::new(name).components();
     let text = name.to_string_lossy();
@@ -295,10 +310,11 @@ impl Dir {
                 return Err(std::io::Error::from_raw_os_error(code as i32).into());
             }
             let _sd = Local(sd);
-            if owner.is_null() || EqualSid(owner, sid) == 0 || acl.is_null() {
-                bail!(
-                    "Private state must be owned by the current Windows user with an explicit DACL"
-                );
+            if owner.is_null() || acl.is_null() {
+                bail!("Private state needs an explicit owner and DACL");
+            }
+            if EqualSid(owner, sid) == 0 && !privileged(owner)? {
+                bail!("Private state is owned by another user");
             }
             let count = *((acl.cast::<u16>()).add(2));
             if count == 0 {
@@ -308,16 +324,10 @@ impl Dir {
                 let mut ace = null_mut();
                 win(GetAce(acl, n as u32, &mut ace))?;
                 if *ace.cast::<u8>() != 0 || EqualSid(ace.cast::<u8>().add(8).cast(), sid) == 0 {
-                    let mut text = null_mut();
                     let other = ace.cast::<u8>().add(8).cast();
-                    win(ConvertSidToStringSidW(other, &mut text))?;
-                    let _text = Local(text.cast());
-                    let mut len = 0;
-                    while *text.add(len) != 0 {
-                        len += 1;
+                    if *ace.cast::<u8>() != 0 || !privileged(other)? {
+                        bail!("Private state grants access to another unprivileged principal");
                     }
-                    let principal = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-                    bail!("Private state grants access to another principal: {principal}");
                 }
             }
         }
@@ -394,7 +404,6 @@ impl Dir {
         if id(&information(&object)?) != expected {
             bail!("Candidate identity changed before rename");
         }
-        let destination = opened(&to.path, true, 0x001200af)?;
         #[repr(C)]
         struct Rename {
             replace: u32,
@@ -402,14 +411,15 @@ impl Dir {
             bytes: u32,
             name: [u16; 1],
         }
-        let target: Vec<u16> = OsStr::new(target).encode_wide().collect();
+        let destination = to.path.join(target);
+        let target: Vec<u16> = destination.as_os_str().encode_wide().collect();
         let offset = std::mem::offset_of!(Rename, name);
         let len = offset + target.len() * 2;
         let mut buffer = vec![0usize; len.div_ceil(size_of::<usize>())];
         unsafe {
             let rename = buffer.as_mut_ptr().cast::<Rename>();
             (*rename).replace = 0;
-            (*rename).root = destination.as_raw_handle();
+            (*rename).root = null_mut();
             (*rename).bytes = (target.len() * 2) as u32;
             std::ptr::copy_nonoverlapping(
                 target.as_ptr(),

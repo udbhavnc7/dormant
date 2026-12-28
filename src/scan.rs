@@ -2,7 +2,9 @@ use crate::{Project, Scan};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path, process::Command};
+#[cfg(not(target_os = "linux"))]
+use std::io::Read;
+use std::{fs, path::Path, process::Command};
 
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -121,6 +123,13 @@ pub fn manifests(root: &Path) -> Result<String> {
 }
 
 // Bounded, deterministic inventory. Links are refused rather than traversed.
+#[cfg(target_os = "linux")]
+pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
+    let d = crate::fs_guard::Dir::open(root)?;
+    let t = crate::fs_guard::tree(&d)?;
+    Ok((t.digest, t.bytes))
+}
+#[cfg(not(target_os = "linux"))]
 pub fn fingerprint(root: &Path) -> Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut bytes = 0;
@@ -253,6 +262,7 @@ pub fn scan(project: &Project) -> Scan {
             .warnings
             .push("Git status unavailable or root is not a repository.".into()),
     }
-    result.blockers.push("Mutation is unavailable in this development build: directory-handle identity guards and process-lock checks are not yet validated. Inspection is read-only.".into());
+    #[cfg(not(target_os="linux"))]
+    result.blockers.push("Inspection only on this platform. Safe mutations currently require local Linux filesystems with /proc and renameat2 support.".into());
     result
 }

@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub mod fs_guard;
+pub mod lifecycle;
 pub mod model;
 pub mod scan;
 pub mod store;

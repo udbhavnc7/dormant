@@ -25,18 +25,31 @@ impl Store {
         Self::at(home)
     }
     pub fn at(home: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&home)?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&home)?;
+        let home = home.canonicalize()?;
         let db = Connection::open(home.join("dormant.sqlite3"))?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, file_identity TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'npm', state TEXT NOT NULL DEFAULT 'awake', last_seen TEXT DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS snapshots(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id), state TEXT NOT NULL, manifest_digest TEXT, toolchain TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS items(snapshot_id TEXT REFERENCES snapshots(id), relative_path TEXT, private_path TEXT, tree_digest TEXT, bytes INTEGER, phase TEXT);
             CREATE TABLE IF NOT EXISTS operations(id INTEGER PRIMARY KEY, project_id TEXT REFERENCES projects(id), snapshot_id TEXT REFERENCES snapshots(id), kind TEXT, intent TEXT, result TEXT, time TEXT DEFAULT CURRENT_TIMESTAMP);
-            CREATE TABLE IF NOT EXISTS rehearsals(snapshot_id TEXT REFERENCES snapshots(id), evidence_digest TEXT, verified_at TEXT, result TEXT);")?;
+            CREATE TABLE IF NOT EXISTS rehearsals(snapshot_id TEXT REFERENCES snapshots(id), evidence_digest TEXT, verified_at TEXT, result TEXT);
+            CREATE TABLE IF NOT EXISTS snapshot_records(snapshot_id TEXT PRIMARY KEY REFERENCES snapshots(id), document TEXT NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS one_active_snapshot ON snapshots(project_id) WHERE state != 'awake';")?;
         Ok(Self { db, home })
     }
     pub fn add(&self, path: &Path) -> Result<Project> {
         let root = scan::validate_root(path)?;
+        if self.home.starts_with(&root) || root.starts_with(&self.home) {
+            bail!("Application state must stay outside registered projects");
+        }
         scan::manifests(&root).context("Not a supported single-package npm project")?;
         let identity = scan::identity(&root)?;
         let text = root

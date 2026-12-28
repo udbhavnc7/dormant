@@ -249,6 +249,14 @@ impl Drop for Guard {
         let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
     }
 }
+enum WorkerEvent {
+    Scanned(Vec<Scan>),
+    Reviewed(std::result::Result<crate::lifecycle::Plan, String>),
+    Finished(
+        std::result::Result<crate::lifecycle::Receipt, String>,
+        Vec<Project>,
+    ),
+}
 struct App {
     projects: Vec<Project>,
     reports: Vec<Scan>,
@@ -263,8 +271,12 @@ struct App {
     ambient: bool,
     paused: bool,
     status: String,
-    job: Option<Receiver<Vec<Scan>>>,
+    job: Option<Receiver<WorkerEvent>>,
     scan_id: u64,
+    plan: Option<crate::lifecycle::Plan>,
+    review_error: Option<String>,
+    cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    exiting: bool,
 }
 impl App {
     fn start_scan(&mut self) {
@@ -282,19 +294,99 @@ impl App {
         self.job = Some(rx);
         thread::spawn(move || {
             let reports = projects.iter().map(scan::scan).collect();
-            let _ = tx.send(reports);
+            let _ = tx.send(WorkerEvent::Scanned(reports));
+        });
+    }
+    fn start_review(&mut self, store: &Store, kind: &str) {
+        if self.job.is_some() {
+            self.status = "Wait for the current job to finish before reviewing an operation".into();
+            return;
+        }
+        let Some(i) = self.focused() else {
+            return;
+        };
+        let id = self.projects[i].id.clone();
+        let home = store.home.clone();
+        let kind = kind.to_string();
+        let (tx, rx) = sync_channel(1);
+        self.job = Some(rx);
+        self.review = true;
+        self.plan = None;
+        self.review_error = None;
+        self.status = format!("Preparing {kind} review; no files will move before confirmation");
+        thread::spawn(move || {
+            let result = Store::at(home)
+                .and_then(|s| crate::lifecycle::review(&s, &id, &kind))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerEvent::Reviewed(result));
+        });
+    }
+    fn start_operation(&mut self, store: &Store) {
+        let Some(plan) = self.plan.take() else {
+            return;
+        };
+        let home = store.home.clone();
+        let cancel = self.cancellation.clone();
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = sync_channel(1);
+        self.job = Some(rx);
+        self.review = false;
+        self.status = format!(
+            "{} running · {} · source and quarantine identities are pinned",
+            plan.kind, plan.snapshot.id
+        );
+        thread::spawn(move || {
+            let opened = Store::at(home);
+            let (result, projects) = match opened {
+                Ok(s) => {
+                    let result = crate::lifecycle::execute_with_checkpoint(&s, &plan, |_| {
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            anyhow::bail!("Cancellation requested at a safe checkpoint");
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .map_err(|e| format!("{e:#}"));
+                    (result, s.projects().unwrap_or_default())
+                }
+                Err(e) => (Err(e.to_string()), vec![]),
+            };
+            let _ = tx.send(WorkerEvent::Finished(result, projects));
         });
     }
     fn poll(&mut self) {
         let result = self.job.as_ref().map(|rx| rx.try_recv());
         match result {
-            Some(Ok(reports)) => {
+            Some(Ok(WorkerEvent::Scanned(reports))) => {
                 self.reports = reports;
                 self.job = None;
-                self.status = format!(
-                    "Scan {} complete · inspection only · source untouched",
-                    self.scan_id
-                );
+                self.status = format!("Scan {} complete · no project files changed", self.scan_id);
+            }
+            Some(Ok(WorkerEvent::Reviewed(result))) => {
+                self.job = None;
+                match result {
+                    Ok(plan) => {
+                        self.plan = Some(plan);
+                        self.status = "Review ready · Enter confirms · Esc cancels".into();
+                    }
+                    Err(e) => {
+                        self.review_error = Some(e);
+                        self.status = "Safety refusal · no files changed".into();
+                    }
+                }
+            }
+            Some(Ok(WorkerEvent::Finished(result, projects))) => {
+                self.job = None;
+                if !projects.is_empty() {
+                    self.projects = projects;
+                }
+                self.status = match result {
+                    Ok(r) => format!(
+                        "{} · snapshot {} · {} B freed",
+                        r.state, r.snapshot, r.freed_bytes
+                    ),
+                    Err(e) => e,
+                };
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.job = None;
@@ -352,6 +444,10 @@ pub fn run(
         status: config.warning.clone().unwrap_or_else(|| "Ready".into()),
         job: None,
         scan_id: 0,
+        plan: None,
+        review_error: None,
+        cancellation: Default::default(),
+        exiting: false,
     };
     enable_raw_mode()?;
     let _guard = Guard;
@@ -367,6 +463,9 @@ pub fn run(
     let start = Instant::now();
     loop {
         app.poll();
+        if app.exiting && app.job.is_none() {
+            break;
+        }
         let time = if app.paused {
             0.0
         } else {
@@ -386,7 +485,15 @@ pub fn run(
                 continue;
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                break;
+                if app.job.is_some() {
+                    app.exiting = true;
+                    app.cancellation
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    app.status = "Finishing safe cleanup before exit…".into();
+                    continue;
+                } else {
+                    break;
+                }
             }
             if app.picker {
                 match key.code {
@@ -454,7 +561,17 @@ pub fn run(
             }
             if app.review {
                 match key.code {
-                    KeyCode::Esc | KeyCode::Enter => app.review = false,
+                    KeyCode::Esc => {
+                        app.review = false;
+                        app.plan = None;
+                    }
+                    KeyCode::Enter => {
+                        if app.job.is_none() && app.plan.is_some() {
+                            app.start_operation(store);
+                        } else if app.review_error.is_some() {
+                            app.review = false;
+                        }
+                    }
                     KeyCode::Char('t') => {
                         app.prior = config.appearance.clone();
                         app.picker = true;
@@ -464,7 +581,16 @@ pub fn run(
                 continue;
             }
             match key.code {
-                KeyCode::Char('q') => break,
+                KeyCode::Char('q') => {
+                    if app.job.is_some() {
+                        app.exiting = true;
+                        app.cancellation
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        app.status = "Finishing safe cleanup before exit…".into();
+                    } else {
+                        break;
+                    }
+                }
                 KeyCode::Esc => {
                     app.ambient = false;
                     app.search.clear();
@@ -486,7 +612,8 @@ pub fn run(
                 KeyCode::Tab => app.page = (app.page + 1) % 3,
                 KeyCode::BackTab => app.page = (app.page + 2) % 3,
                 KeyCode::Enter | KeyCode::Char('i') => app.page = 0,
-                KeyCode::Char('s' | 'w') => app.review = true,
+                KeyCode::Char('s') => app.start_review(store, "sleep"),
+                KeyCode::Char('w') => app.start_review(store, "wake"),
                 _ => {}
             }
         }
@@ -620,9 +747,26 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             .focused()
             .map(|i| safe_text(&app.projects[i].root.display().to_string()))
             .unwrap_or_else(|| "No project selected".into());
-        let text = format!(
-            "SLEEP / WAKE REVIEW\n\n{name}\n\nCandidate: top-level node_modules only\nSpace freed now: 0 B\n\nUNAVAILABLE IN THIS DEVELOPMENT BUILD\n\nNo files will move. Safe directory-handle mutation, process-lock checks and crash recovery must pass platform validation before this action is enabled.\n\nQuarantine, rehearsal, reclaim and regeneration are not yet available. No deletion code is included.\n\nEsc / Enter  return     t  theme picker"
-        );
+        let text = if let Some(plan) = &app.plan {
+            format!(
+                "{} REVIEW\n\n{}\n\nSource: {}\nQuarantine: {}\n\nSelected: {}\nSpace freed now: 0 B\nProtected: source · Git · lockfiles · secrets · other directories\n\n{}\n\nEnter confirms this reviewed rename · Esc cancels · t themes",
+                plan.kind.to_uppercase(),
+                name,
+                safe_text(&plan.source.display().to_string()),
+                safe_text(&plan.quarantine.display().to_string()),
+                human(plan.snapshot.bytes),
+                plan.warnings.join("\n")
+            )
+        } else if let Some(error) = &app.review_error {
+            format!(
+                "SAFETY REFUSAL\n\n{name}\n\n{}\n\nNo project files moved.\nEsc / Enter return · t themes",
+                safe_text(error)
+            )
+        } else {
+            format!(
+                "PREPARING REVIEW\n\n{name}\n\nNo files will move until the reviewed plan is ready and you confirm with Enter.\n\nEsc cancels the dialog · t themes"
+            )
+        };
         frame.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(
                 Block::bordered()

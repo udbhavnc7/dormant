@@ -52,7 +52,7 @@ pub fn validate_root(path: &Path) -> Result<std::path::PathBuf> {
         bail!("Choose a project directory");
     }
     if let Some(home) = directories::UserDirs::new() {
-        if root == home.home_dir() {
+        if home.home_dir().canonicalize().is_ok_and(|p| p == root) {
             bail!("The home directory cannot be registered");
         }
     }
@@ -69,12 +69,33 @@ pub fn validate_root(path: &Path) -> Result<std::path::PathBuf> {
         "/system",
         "c:\\windows",
         "c:\\program files",
+        "c:\\program files (x86)",
+        "c:\\programdata",
     ]
     .iter()
     .any(|p| {
         lower == *p || lower.starts_with(&format!("{p}/")) || lower.starts_with(&format!("{p}\\"))
     }) {
         bail!("Protected system directory");
+    }
+    #[cfg(windows)]
+    for key in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ] {
+        if let Some(path) = std::env::var_os(key) {
+            let protected = std::path::PathBuf::from(path).canonicalize()?;
+            let protected = protected
+                .to_string_lossy()
+                .trim_start_matches("\\\\?\\")
+                .to_lowercase();
+            if lower == protected || lower.starts_with(&format!("{protected}\\")) {
+                bail!("Protected Windows system directory");
+            }
+        }
     }
     Ok(root)
 }

@@ -151,3 +151,17 @@ fn system_and_home_roots_are_protected_after_canonicalization() {
     let system = std::env::var_os("SystemRoot").unwrap();
     assert!(scan::validate_root(std::path::Path::new(&system)).is_err());
 }
+
+#[test]
+fn unrelated_nonempty_state_directory_is_not_repermissioned() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("unrelated");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("keep.txt"), "unrelated data").unwrap();
+    assert!(Store::at(root.clone()).is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("keep.txt")).unwrap(),
+        "unrelated data"
+    );
+    assert!(!root.join("dormant.sqlite3").exists());
+}

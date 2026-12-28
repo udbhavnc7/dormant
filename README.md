@@ -2,87 +2,93 @@
 
 **Let a project rest. Keep the work that matters.**
 
-A local Rust terminal application for inspecting generated npm dependencies, with a quiet Sakura or Yuki scene. No account, daemon, external artwork, network connection or custom font is needed for the interface once built.
+DORMANT is a native Rust terminal application for managing the generated dependencies of single-package npm projects. Sleep moves reviewed `node_modules` into private quarantine and frees **zero bytes**. Wake restores it directly. Reclaim is a separate irreversible action, permitted only after an exact restoration rehearsal.
 
-## Current status — inspection preview, pre-M1
+## Use DORMANT
 
-This source implements the read-only foundation of the attached product specification. **It is not a completed M1 or a storage-cleanup release.** Sleep and wake open an explicitly unavailable review. No project-content mutation or deletion is implemented. Registration and appearance settings write only application metadata.
-
-Implemented:
-
-- Explicit npm root registration in SQLite; stable UUIDs; ambiguous-name rejection.
-- Bounded deterministic directory inventory and SHA-256 fingerprints.
-- Manifest/lockfile identity checks; unsupported local dependency and workspace rejection.
-- Symlink/reparse point and nested Git repository refusal. Unix inventory also checks mount boundaries and hard links.
-- Git status and candidate tracking inspection, without fetch or push.
-- Background scan worker, live theme preview, cancel/save, ambient mode, motion pause, search, compact layouts and contextual help.
-- Deterministic Sakura/Yuki tree scenes with clipped decorative particles.
-- OS-local TOML preferences, concurrent-edit detection, unknown-key preservation. Existing config replacement is session-only on Windows until native atomic replacement is implemented.
-- Structured CLI scan output, disposable synthetic fixture generator and safety tests.
-
-Not implemented: the reversible quarantine round trip, directory-handle mutation guards, process attribution, recovery reconciliation, rehearsal, reclaim, regeneration, six later themes, splash choreography, command palette, allocated-byte accounting, renderer performance certification and full accessibility acceptance suite. No simulated lifecycle receipts are presented as actual operations.
-
-## Run
-
-Install stable Rust, a native C compiler (for bundled SQLite), and fetch crates from crates.io:
+Download a platform build from the repository's GitHub Actions artifacts, extract it, and run `dormant` (`.\dormant.exe` in PowerShell). No Rust toolchain is needed for a prebuilt executable.
 
 ```sh
-cargo build
-cargo run --example make_fixture
-cargo run -- add <printed-fixture-path>
-cargo run -- scan --json
-cargo run
+dormant
+dormant add ./travel-demo
+dormant scan --json
+dormant inspect travel-demo
+dormant sleep travel-demo --dry-run
+dormant sleep travel-demo
+dormant wake travel-demo
+dormant rehearse travel-demo
+dormant reclaim travel-demo --dry-run
+dormant reclaim travel-demo
+dormant history travel-demo
+dormant recover
 ```
 
-Use only disposable fixtures while developing. The fixture generator creates a tiny **synthetic** dependency tree; it does not run npm or contact a registry. Its lockfile is for scanner tests, not a claim of reproducible npm installation.
+Mutations require an interactive review. Reclaim requires typing the full project ID. There is no `--yes`, automatic cleanup, background daemon or cross-volume copy/delete fallback. Restoration never overwrites an occupied destination or changes a manifest or Git branch.
 
-```sh
-cargo run -- inspect <project-id-or-unique-name>
-cargo run -- sleep <project-id> --dry-run
-cargo run -- theme list
-cargo run -- theme preview yuki
-cargo run -- theme set yuki
-cargo run -- ambient --theme sakura
-cargo run -- history
-```
+## Platform support
 
-JSON commands print one JSON value without terminal colour codes. Bare invocation without a terminal prints help. `sleep` without a TTY refuses with exit code 3. `wake` refuses because this preview has no snapshots. Review screens never move files.
+| Platform | Support |
+| --- | --- |
+| Linux, local ext4/tmpfs, same-volume private state | Guarded sleep/wake, recovery, rehearsal, reclaim and regeneration |
+| Windows and macOS | Registration, inspection, Git audit, themes and terminal UI; mutations visibly unavailable |
+| Other filesystems, workspaces, local dependencies, private registries | Inspection or explicit refusal |
 
-## Keys
+Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Native Windows/macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
+
+## Terminal controls
 
 | Key | Action |
 | --- | --- |
+| `n` | Register an explicit project root |
 | `j` / `k`, arrows | Select project |
-| `/` | Filter registered roots |
-| Tab / Shift+Tab | Projects, Storage, Activity |
-| `r` | Refresh read-only inventory |
-| `t` | Preview themes; Enter saves, Esc cancels |
-| `a` / `p` | Ambient view / freeze decorative movement |
-| `s` / `w` | Inspect unavailable lifecycle review |
-| `?` | Help |
-| `q` / Ctrl+C | Exit |
+| `/` | Filter projects |
+| `s` / `w` | Review sleep / wake |
+| `e` / `d` | Review rehearsal / reclaim |
+| `g` | Read-only Git details |
+| Ctrl+P | Searchable command palette, including recovery and settings |
+| `t` | Live theme picker; Enter saves, Esc cancels |
+| `a` / `p` | Ambient art / freeze decorative motion |
+| Tab / Shift+Tab | Projects, storage, activity |
+| `q` / Ctrl+C | Exit or request safe cancellation |
 
-In the theme picker: `r` toggles reduced motion, `x` ASCII, `h` high contrast and `a` artwork. Picker keys are consumed so they cannot activate an underlying review. The background scan continues independently.
-
-## State isolation
-
-Set `DORMANT_DATA_DIR` and `DORMANT_CONFIG_DIR` to separate temporary directories when testing. By default, OS application directories contain `dormant.sqlite3` and `appearance.toml`. No credentials or source contents are written to these records. Root paths remain local.
-
-## Verification
+The eight bundled scenes are Sakura, Momiji, Yuki, Bamboo, Moonlight, Shrine, Mountains and Lanterns. The picker supports reduced/off motion, ASCII, high contrast, hidden art, splash replay and full-screen previews. Changing appearance does not restart a running job.
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+dormant theme list
+dormant theme preview yuki
+dormant theme set yuki
+dormant ambient --theme sakura
+dormant --no-splash --reduced-motion
 ```
 
-See [BUILD_STATUS.md](BUILD_STATUS.md) for the actual results from this development environment. A successful formatting check is not a successful build or passing test suite.
+## Safety and recovery
 
-## Next milestones
+Only the exact top-level dependency directory is eligible. Source, Git metadata, manifests, lockfiles, secrets and other paths remain protected. Tracked candidate content, unsafe links, hard links, nested mounts/repositories, known writers, changing trees and unresolved identities block operations. Unknown process activity is a warning, never proof of inactivity.
 
-1. **M1:** implement and validate same-volume quarantine and restore with directory-relative handles, restrictive quarantine permissions, explicit review, durable intent and byte-for-byte fixture comparison.
-2. **M2:** crash injection at every boundary, reconciliation and recovery conflicts.
-3. **M3:** fake then consented public installer rehearsal, independently confirmed reclaim and regeneration; six remaining scenes.
-4. **M4:** Linux/macOS/Windows capability testing, committed lockfile, performance measurements and release documentation.
+Rehearsal uses a clean environment and a fresh private staging directory. It runs `npm ci --ignore-scripts --no-audit --no-fund`, accepts only supported public-registry sources, and compares paths, content, executable bits and verified internal bin links. Receipts bind the snapshot, manifests, toolchain and platform. A fresh receipt is required before reclaim. Future regeneration can still fail if packages or matching tools become unavailable.
 
-The source deliberately refuses project mutations until these safety requirements are satisfied.
+For an interrupted operation, run `dormant recover`, inspect the evidence, then `dormant recover <project>`. Reconciliation records verified observed state. If both original and private paths exist, or neither exists without a completed purge receipt, DORMANT preserves evidence and stops. Partial purges require manual inspection; there is no force-delete recovery shortcut.
+
+SQLite holds durable intents and outcomes outside moved contents. State and appearance use OS-local application directories. `DORMANT_DATA_DIR` and `DORMANT_CONFIG_DIR` provide isolated test roots. Paths remain local.
+
+## Build and development
+
+Cargo is Rust's build tool; the application and installed command are named **dormant**.
+
+```sh
+cargo install --locked --path .
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+A native C compiler is required for bundled SQLite. The application lockfile is committed. Disposable fixtures and explicit public-registry integration tests are provided:
+
+```sh
+cargo run --example make_fixture
+cargo run --example npm_roundtrip -- --allow-network
+```
+
+The second command installs `is-number@7.0.0` only in disposable test directories, verifies both round trips, and checks that lifecycle scripts never ran. Never substitute real user projects for fault-injection fixtures.
+
+See [BUILD_STATUS.md](BUILD_STATUS.md) for observed validation and remaining release limits. Licensed under Apache-2.0.

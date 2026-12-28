@@ -120,3 +120,26 @@ fn directory_streams_are_not_omitted_from_inventory() {
     fs::write(stream, "private directory stream").unwrap();
     assert!(tree(&d).is_err());
 }
+
+#[test]
+fn rename_filename_buffer_handles_every_alignment_and_spaces() {
+    let t = tempfile::tempdir().unwrap();
+    let source = t.path().join("source with spaces");
+    fs::create_dir_all(source.join("node_modules/pkg")).unwrap();
+    fs::write(source.join("node_modules/pkg/index.js"), "original").unwrap();
+    let from = Dir::open(&source).unwrap();
+    let before = tree(&from.child("node_modules").unwrap()).unwrap();
+    for n in 0..8 {
+        let target = t.path().join(format!("target {}", "x".repeat(n)));
+        fs::create_dir(&target).unwrap();
+        let to = Dir::open(&target).unwrap();
+        from.rename("node_modules", &to, "node_modules", &before.identity)
+            .unwrap();
+        to.rename("node_modules", &from, "node_modules", &before.identity)
+            .unwrap();
+        assert_eq!(
+            tree(&from.child("node_modules").unwrap()).unwrap().digest,
+            before.digest
+        );
+    }
+}

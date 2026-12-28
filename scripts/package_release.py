@@ -4,10 +4,11 @@ import hashlib
 import platform
 import tarfile
 import zipfile
+import tomllib
 from pathlib import Path
 
 p = argparse.ArgumentParser()
-p.add_argument("--version", required=True)
+p.add_argument("--version", default="v" + tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"])
 args = p.parse_args()
 system = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}[platform.system()]
 arch = {"AMD64": "x86_64", "x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]

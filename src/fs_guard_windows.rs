@@ -412,15 +412,17 @@ impl Dir {
             name: [u16; 1],
         }
         let destination = to.path.join(target);
-        let target: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        let target = wide(destination.as_os_str());
         let offset = std::mem::offset_of!(Rename, name);
-        let len = offset + target.len() * 2;
+        // Kernel32 normalizes this as a Win32 string before passing it to NTFS.
+        // Keep an explicit NUL even though FileNameLength excludes it.
+        let len = size_of::<Rename>() + target.len() * 2;
         let mut buffer = vec![0usize; len.div_ceil(size_of::<usize>())];
         unsafe {
             let rename = buffer.as_mut_ptr().cast::<Rename>();
             (*rename).replace = 0;
             (*rename).root = null_mut();
-            (*rename).bytes = (target.len() * 2) as u32;
+            (*rename).bytes = ((target.len() - 1) * 2) as u32;
             std::ptr::copy_nonoverlapping(
                 target.as_ptr(),
                 buffer.as_mut_ptr().cast::<u8>().add(offset).cast(),

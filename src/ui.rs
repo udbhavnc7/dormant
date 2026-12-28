@@ -512,12 +512,11 @@ pub fn run(
                     KeyCode::Backspace => {
                         app.confirmation.pop();
                     }
-                    KeyCode::Char(c) => {
+                    KeyCode::Char(c)
                         if app.plan.as_ref().is_some_and(|p| p.kind == "reclaim")
-                            && app.confirmation.len() < 64
-                        {
-                            app.confirmation.push(c);
-                        }
+                            && app.confirmation.len() < 64 =>
+                    {
+                        app.confirmation.push(c);
                     }
                     _ => {}
                 }

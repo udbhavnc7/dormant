@@ -308,7 +308,16 @@ impl Dir {
                 let mut ace = null_mut();
                 win(GetAce(acl, n as u32, &mut ace))?;
                 if *ace.cast::<u8>() != 0 || EqualSid(ace.cast::<u8>().add(8).cast(), sid) == 0 {
-                    bail!("Private state grants access to another principal");
+                    let mut text = null_mut();
+                    let other = ace.cast::<u8>().add(8).cast();
+                    win(ConvertSidToStringSidW(other, &mut text))?;
+                    let _text = Local(text.cast());
+                    let mut len = 0;
+                    while *text.add(len) != 0 {
+                        len += 1;
+                    }
+                    let principal = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+                    bail!("Private state grants access to another principal: {principal}");
                 }
             }
         }
@@ -344,12 +353,12 @@ impl Dir {
                 &mut defaulted,
             ))?;
             // Reopen while ancestors are pinned; WRITE_DAC is not held during ordinary reads.
-            let f = opened(&self.path, true, 0x00060000)?;
+            let f = opened(&self.path, true, 0x000e0000)?;
             let code = SetSecurityInfo(
                 f.as_raw_handle(),
                 1,
-                0x80000004,
-                null_mut(),
+                0x80000005,
+                sid,
                 null_mut(),
                 acl,
                 null_mut(),

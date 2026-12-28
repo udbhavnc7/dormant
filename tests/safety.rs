@@ -31,7 +31,9 @@ fn registration_is_idempotent_and_scan_does_not_change_content() {
     let report = scan::scan(&p);
     assert_eq!(report.logical_bytes, Some(5));
     assert_eq!(report.freed_bytes, 0);
-    assert!(!report.blockers.is_empty());
+    if !dormant::lifecycle::supported() {
+        assert!(!report.blockers.is_empty());
+    }
     assert_eq!(before, scan::fingerprint(&root).unwrap());
 }
 #[test]

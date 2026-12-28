@@ -35,7 +35,17 @@ impl Store {
         builder.create(&home)?;
         let home = home.canonicalize()?;
         #[cfg(windows)]
-        crate::fs_guard::Dir::open(&home)?.protect()?;
+        {
+            scan::validate_root(&home)
+                .context("DORMANT state requires a dedicated non-system directory")?;
+            let directory = crate::fs_guard::Dir::open(&home)?;
+            if !directory.exists("dormant.sqlite3")? && !directory.entries()?.is_empty() {
+                bail!(
+                    "State root is not empty and has no DORMANT database; choose a dedicated directory"
+                );
+            }
+            directory.protect()?;
+        }
         let db = Connection::open(home.join("dormant.sqlite3"))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL, file_identity TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT 'npm', state TEXT NOT NULL DEFAULT 'awake', last_seen TEXT DEFAULT CURRENT_TIMESTAMP);

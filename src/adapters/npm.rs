@@ -94,7 +94,14 @@ impl Installer for RealInstaller {
             let _configs = clean(&mut cmd, home)?;
             let out = cmd.output()?;
             if !out.status.success() {
-                bail!("Unable to inspect installed toolchain");
+                let detail = crate::safe_text(&String::from_utf8_lossy(&out.stderr))
+                    .chars()
+                    .take(2000)
+                    .collect::<String>();
+                bail!(
+                    "Unable to inspect installed toolchain {}: {detail}",
+                    exe.display()
+                );
             }
             let text = String::from_utf8(out.stdout)?.trim().to_string();
             if text.len() > 100

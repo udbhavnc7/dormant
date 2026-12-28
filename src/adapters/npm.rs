@@ -28,13 +28,22 @@ fn executable(name: &str) -> Result<PathBuf> {
     }
     bail!("Required tool {name} is unavailable")
 }
+// Node 22 cannot load a CLI entry script through Windows verbatim paths.
+// Keep canonical identities in receipts; normalize only external-process arguments.
+fn tool_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str().and_then(|p| p.strip_prefix("\\\\?\\")) {
+        return PathBuf::from(text);
+    }
+    path.to_owned()
+}
 fn npm_command(node: &Path, npm: &Path) -> Command {
     if cfg!(windows) {
-        let mut c = Command::new(node);
-        c.arg(npm);
+        let mut c = Command::new(tool_path(node));
+        c.arg(tool_path(npm));
         c
     } else {
-        Command::new(npm)
+        Command::new(tool_path(npm))
     }
 }
 fn npm_executable(node: &Path) -> Result<PathBuf> {
@@ -62,10 +71,10 @@ fn clean(
     )?;
     cmd.env_clear()
         .env("PATH", path)
-        .env("HOME", home)
+        .env("HOME", tool_path(home))
         .env("LANG", "C.UTF-8")
-        .env("NPM_CONFIG_USERCONFIG", user.path())
-        .env("NPM_CONFIG_GLOBALCONFIG", global.path())
+        .env("NPM_CONFIG_USERCONFIG", tool_path(user.path()))
+        .env("NPM_CONFIG_GLOBALCONFIG", tool_path(global.path()))
         .env("NPM_CONFIG_REGISTRY", "https://registry.npmjs.org/")
         .env("NPM_CONFIG_IGNORE_SCRIPTS", "true")
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
@@ -76,7 +85,7 @@ fn clean(
                 cmd.env(key, value);
             }
         }
-        cmd.env("USERPROFILE", home);
+        cmd.env("USERPROFILE", tool_path(home));
     }
     Ok((user, global))
 }
@@ -88,9 +97,9 @@ impl Installer for RealInstaller {
             let mut cmd = if exe == npm_path {
                 npm_command(&node_path, &npm_path)
             } else {
-                Command::new(exe)
+                Command::new(tool_path(exe))
             };
-            cmd.arg("--version").current_dir(home);
+            cmd.arg("--version").current_dir(tool_path(home));
             let _configs = clean(&mut cmd, home)?;
             let out = cmd.output()?;
             if !out.status.success() {

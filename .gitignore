@@ -6,3 +6,7 @@
 *.sqlite3-wal
 *.zip
 .env
+__pycache__/
+*.pyc
+/performance.json
+/review.svg

@@ -107,3 +107,16 @@ fn junctions_and_unc_roots_are_refused() {
     assert!(Dir::open(&link).is_err());
     fs::remove_dir(&link).unwrap();
 }
+
+#[test]
+fn directory_streams_are_not_omitted_from_inventory() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("candidate");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.with_extension("unused"), "unrelated").unwrap();
+    let d = Dir::open(&root).unwrap();
+    assert!(tree(&d).is_ok());
+    let stream = std::path::PathBuf::from(format!("{}:hidden", root.display()));
+    fs::write(stream, "private directory stream").unwrap();
+    assert!(tree(&d).is_err());
+}

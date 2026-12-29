@@ -15,6 +15,8 @@ p.add_argument("--version", default="v" + version.group(1))
 args = p.parse_args()
 if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", args.version):
     raise SystemExit("Expected a semantic version tag such as v0.2.0-beta.1")
+if args.version != "v" + version.group(1):
+    raise SystemExit("Release label must match the compiled package version")
 system = {"Windows": "windows", "Darwin": "macos", "Linux": "linux"}[platform.system()]
 arch = {"AMD64": "x86_64", "x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
 name = f"dormant-{args.version}-{system}-{arch}"

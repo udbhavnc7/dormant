@@ -1,5 +1,12 @@
 # Verification status
 
+## npm distribution: dormanq (registry publication pending)
+
+[npm package #2](https://github.com/udbhavnc7/dormant/actions/runs/52531359665) passed package assembly and Windows/Linux global and local npm installation at commit `37ec511f6101ac10549508ef1ab66c6be6147812`. Tests installed the real tarball with lifecycle scripts disabled, verified both `dormanq` and `dormant` command aliases, checked version/help, and launched through local offline `npm exec`. It bundles the checksum-verified Windows/Linux beta.2 executables with no install-time downloads, no Rust build and no JavaScript dependencies. Node launcher and Python archive-verification tests also passed locally.
+
+The tested `dormanq-0.2.0-beta.2.tgz` and its checksum are public assets on the existing beta.2 release. Tarball SHA256: `dd60111eff722103985a89f657668fbe2774d68677fb0a59b782e2a214318cb3`. The public registry returned 404 for `dormanq` during the check; name ownership is established only by successful npm publication. The npm name `dormant` is owned by an unrelated package. Neither the local npm CLI nor repository Actions secrets has npm publishing credentials. Registry publication was deliberately skipped and remains blocked on owner authentication. See `npm/PUBLISHING.md` for the one-time owner publication step and future trusted publishing setup.
+
+
 ## v0.2.0-beta.2 usability release
 
 Published [v0.2.0-beta.2](https://github.com/udbhavnc7/dormant/releases/tag/v0.2.0-beta.2) with Windows x86_64 and Linux x86_64 packages. [Release native downloads #3](https://github.com/udbhavnc7/dormant/actions/runs/52469232367) passed at pinned commit `7a5d097d7b2d63dea30c71af8b0a93d292780865`: formatting, Clippy, regression tests, real public npm restoration, release compilation, archive packaging and repeated Windows user installation including Start shortcut and PATH checks. Linux was built on Ubuntu 22.04. The publisher verified the package version label, generated SHA256SUMS and attached the archives automatically.

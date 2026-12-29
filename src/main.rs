@@ -26,29 +26,37 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create a disposable practice project and open the guided dashboard.
+    Demo,
+    /// Register an npm project folder (does not move any files).
     Add {
         path: PathBuf,
     },
+    /// Check registered projects without changing files.
     Scan,
     Inspect {
         project: String,
     },
     Audit,
+    /// Put dependencies aside; frees zero bytes.
     Sleep {
         project: String,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Restore sleeping dependencies to the project.
     Wake {
         project: String,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Verify npm can reproduce the saved dependencies.
     Rehearse {
         project: String,
         #[arg(long)]
         dry_run: bool,
     },
+    /// Permanently delete a snapshot after a successful reinstall check.
     Reclaim {
         project: String,
         #[arg(long)]
@@ -168,6 +176,17 @@ fn run(cli: Cli) -> Result<i32> {
     }
     let store = Store::open()?;
     match cli.command {
+        Some(Cmd::Demo) => {
+            let root = dormant::onboarding::practice_root(&store.home)?;
+            let project = store.add(&root)?;
+            if interactive(cli.json) {
+                ui::run(&store, &mut config, false, Some(project.id), false)?;
+            } else {
+                emit(
+                    &serde_json::json!({"schema":1,"project":project,"hint":"Synthetic practice data. Try sleep then wake; reinstall checks intentionally refuse this offline fixture."}),
+                )?;
+            }
+        }
         Some(Cmd::Add { path }) => {
             let p = store.add(&path)?;
             emit(&serde_json::json!({"schema":1,"project":p}))?;

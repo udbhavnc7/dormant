@@ -161,7 +161,7 @@ impl App {
             return;
         }
         let home = store.home.clone();
-        let path = std::path::PathBuf::from(&self.add_path);
+        let path = std::path::PathBuf::from(self.add_path.trim().trim_matches('"'));
         let (tx, rx) = sync_channel(1);
         self.job = Some(rx);
         self.adding = false;
@@ -301,9 +301,15 @@ impl App {
                             self.projects.push(p);
                         }
                         self.selected = self.projects.len().saturating_sub(1);
+                        self.info = Some("PROJECT ADDED\n\nNo project files have moved.\n\n1. Enter closes this message.\n2. Enter again opens actions.\n3. Choose Put dependencies to sleep to put node_modules aside.\n4. Choose Restore dependencies to bring it back.\n\nTo save disk space, first Check reinstall works, then Free disk space. Sleep itself frees 0 B.\n\nPractice project? Its synthetic dependency supports sleep/restore only. Run node index.js in its folder to verify the result.".into());
                         self.start_scan();
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => {
+                        self.info = Some(format!(
+                            "COULD NOT ADD PROJECT\n\n{e}\n\nChoose the folder containing package.json and package-lock.json. Only single-package npm projects are supported.\n\nEnter returns; n tries again."
+                        ));
+                        self.status = "Project was not added; see details".into();
+                    }
                 }
             }
             Some(Ok(WorkerEvent::Information(result))) => {
@@ -348,6 +354,19 @@ impl App {
                             self.celebration = Some(Instant::now());
                             self.last_sleep = r.state == "sleeping";
                         }
+                        self.info = Some(format!(
+                            "ACTION COMPLETE: {}\n\n{}\n\nRecorded freed bytes: {}\n\nEnter returns to your projects. Enter again opens actions. See Activity for the recorded outcome.",
+                            r.state.to_uppercase(),
+                            match r.state.as_str() {
+                                "sleeping" =>
+                                    "Dependencies are stored privately. Choose Restore dependencies to undo. No space has been freed by sleeping.",
+                                "awake" =>
+                                    "Dependencies are back. Run your project's normal start command to check it works.",
+                                _ =>
+                                    "Review the operation history for the resulting snapshot state.",
+                            },
+                            r.freed_bytes
+                        ));
                         format!(
                             "{} · snapshot {} · {} B freed",
                             r.state, r.snapshot, r.freed_bytes
@@ -780,7 +799,18 @@ pub fn run(
                 KeyCode::Up | KeyCode::Char('k') => app.selected = app.selected.saturating_sub(1),
                 KeyCode::Tab => app.page = (app.page + 1) % 3,
                 KeyCode::BackTab => app.page = (app.page + 2) % 3,
-                KeyCode::Enter | KeyCode::Char('i') => app.page = 0,
+                KeyCode::Enter => {
+                    app.command_palette = true;
+                    app.command_query.clear();
+                    app.command_index = match app.focused().map(|i| app.projects[i].state.as_str())
+                    {
+                        None => 1,
+                        Some("awake") => 2,
+                        Some("sleeping") => 3,
+                        _ => 6,
+                    };
+                }
+                KeyCode::Char('i') => app.page = 0,
                 KeyCode::Char('s') => app.start_review(store, "sleep"),
                 KeyCode::Char('w') => app.start_review(store, "wake"),
                 KeyCode::Char('e') => app.start_review(store, "rehearse"),
@@ -802,14 +832,14 @@ pub fn run(
     }
     Ok(())
 }
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     "Projects",
     "Add project",
-    "Sleep review",
-    "Wake review",
-    "Rehearse review",
-    "Reclaim review",
-    "Recovery review",
+    "Put dependencies to sleep",
+    "Restore dependencies",
+    "Check reinstall works",
+    "Free disk space (delete snapshot)",
+    "Repair interrupted operation",
     "Storage",
     "Activity",
     "Settings / themes",
@@ -817,6 +847,7 @@ const COMMANDS: [&str; 14] = [
     "Ambient",
     "Pause motion",
     "Help",
+    "Try a practice project",
 ];
 fn commands(query: &str) -> Vec<&'static str> {
     COMMANDS
@@ -836,16 +867,29 @@ fn dispatch(app: &mut App, store: &Store, config: &mut Config, command: &str, ti
         }
     }
     match command {
+        "Try a practice project" => {
+            if app.job.is_some() {
+                app.status = "Wait for the current job to finish".into();
+            } else {
+                match crate::onboarding::practice_root(&store.home) {
+                    Ok(path) => {
+                        app.add_path = path.display().to_string();
+                        app.start_add(store);
+                    }
+                    Err(e) => app.status = format!("Could not create practice project: {e}"),
+                }
+            }
+        }
         "Projects" => app.page = 0,
         "Add project" => {
             app.adding = true;
             app.add_path.clear();
         }
-        "Sleep review" => app.start_review(store, "sleep"),
-        "Wake review" => app.start_review(store, "wake"),
-        "Rehearse review" => app.start_review(store, "rehearse"),
-        "Reclaim review" => app.start_review(store, "reclaim"),
-        "Recovery review" => app.start_review(store, "recover"),
+        "Put dependencies to sleep" => app.start_review(store, "sleep"),
+        "Restore dependencies" => app.start_review(store, "wake"),
+        "Check reinstall works" => app.start_review(store, "rehearse"),
+        "Free disk space (delete snapshot)" => app.start_review(store, "reclaim"),
+        "Repair interrupted operation" => app.start_review(store, "recover"),
         "Storage" => app.page = 1,
         "Activity" => {
             app.page = 2;
@@ -1002,9 +1046,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             Line::styled(safe_text(&app.status), Style::default().fg(p.muted)),
             Line::from(vec![
                 Span::styled(" t ", Style::default().fg(p.accent)),
-                Span::raw(
-                    "themes   / search   r scan   s review   a ambient   p pause   ? help   q quit",
-                ),
+                Span::raw("themes   Enter actions   n add   / search   ? help   q quit"),
             ]),
         ]),
         layout[2],
@@ -1122,9 +1164,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             ),
         );
     } else if app.adding {
-        let modal = center(area, 75, 10);
+        let modal = center(area, 78, 12);
         frame.render_widget(Clear, modal);
-        frame.render_widget(Paragraph::new(format!("ADD A PROJECT\n\nOnly this explicit root will be registered.\n\n{}_\n\nEnter register · Esc cancel · Ctrl+P commands",safe_text(&app.add_path))).wrap(Wrap{trim:false}).block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
+        frame.render_widget(Paragraph::new(format!("ADD A PROJECT\n\nPaste your npm project folder (with package.json). Quotes are OK. No files move when you add it.\n\n{}_\n\nEnter register · Esc cancel · Ctrl+P commands",safe_text(&app.add_path))).wrap(Wrap{trim:false}).block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
     } else if let Some(info) = &app.info {
         let modal = center(area, 90, 30);
         frame.render_widget(Clear, modal);
@@ -1149,12 +1191,13 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             .unwrap_or_else(|| "No project selected".into());
         let text = if let Some(plan) = &app.plan {
             format!(
-                "{} REVIEW\n\n{}\n\nSource: {}\nQuarantine: {}\n\nSelected: {}\nSpace freed now: 0 B\nProtected: source · Git · lockfiles · secrets · other directories\n\n{}\n\nEnter confirms this reviewed rename · Esc cancels · t themes",
-                plan.kind.to_uppercase(),
+                "{} REVIEW\n\n{}\n\nSource: {}\nQuarantine: {}\n\nSelected: {}\n{}\nProtected: source · Git · lockfiles · secrets · other directories\n\n{}\n\nEnter continues with this reviewed action · Esc cancels · t themes",
+                crate::onboarding::action_title(&plan.kind),
                 name,
                 safe_text(&plan.source.display().to_string()),
                 safe_text(&plan.quarantine.display().to_string()),
                 human(plan.snapshot.bytes),
+                crate::onboarding::action_explanation(&plan.kind),
                 plan.warnings.join("\n")
             )
         } else if let Some(error) = &app.review_error {
@@ -1198,9 +1241,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             footer,
         );
     } else if app.help {
-        let modal = center(area, 65, 21);
+        let modal = center(area, 80, 30);
         frame.render_widget(Clear, modal);
-        frame.render_widget(Paragraph::new("KEYS\n\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            review sleep / wake\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       safe exit / cancel job\n\nAdd projects: dormant add <path>\nRecovery: dormant recover\nMutations require review and platform support.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
+        frame.render_widget(Paragraph::new("GET STARTED\n\nEnter opens actions; arrows choose; Enter selects.\n\n1. Press n and paste your npm project folder.\n2. Sleep puts dependencies aside (0 B freed).\n3. Restore puts them back. Run your app to check.\n4. To free space: check reinstall, then delete snapshot.\n\nKEYS\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            review sleep / wake\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       safe exit / cancel job\n\nAdd projects: dormant add <path>\nRecovery: dormant recover\nMutations require review and platform support.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
     }
 }
 fn paint(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
@@ -1366,7 +1409,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
         return;
     }
     if app.projects.is_empty() {
-        frame.render_widget(Paragraph::new("A quiet place for finished projects.\n\nAdd a project to begin:\n\n  dormant add ./travel-demo\n\nOnly the root you choose is registered.\nNo automatic discovery. No background cleanup.").wrap(Wrap{trim:false}),chunks[2]);
+        frame.render_widget(Paragraph::new("WELCOME TO DORMANT\n\nKeep your code. Manage bulky npm dependencies.\n\nPress Enter to choose an action.\nPress n to paste a project folder path.\nNew here? Choose Try a practice project.\n\nSleep = put node_modules aside (0 B freed).\nRestore = put it back, ready to work.\nFree space = check reinstall, then delete snapshot.").wrap(Wrap{trim:false}),chunks[2]);
         return;
     }
     let rows = Layout::vertical([Constraint::Length(6), Constraint::Min(1)]).split(chunks[2]);
@@ -1421,7 +1464,11 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
                     .map(human)
                     .unwrap_or_else(|| "unknown".into())
             ));
-            text.push_str("BLOCKED\n");
+            text.push_str(if report.blockers.is_empty() {
+                "CHECK PASSED: no scan blockers. Enter opens actions.\n"
+            } else {
+                "NEEDS ATTENTION: fix these before sleeping.\n"
+            });
             for b in &report.blockers {
                 text.push_str(&format!("• {}\n", safe_text(b)));
             }
@@ -1429,7 +1476,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
             for w in &report.warnings {
                 text.push_str(&format!("• {}\n", safe_text(w)));
             }
-            text.push_str("\nPROTECTED\nSource · lockfile · secrets · Git · all other paths\n\ns sleep · w wake · e rehearse · d reclaim review");
+            text.push_str("\nPROTECTED\nSource · lockfile · secrets · Git · all other paths\n\nEnter actions | n add project | ? step-by-step help");
         } else {
             text.push_str("Awaiting read-only inspection…");
         }
@@ -1461,6 +1508,41 @@ fn human(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_run_explains_actions_and_menu_survives_small_terminal() {
+        for (w, h) in [(100, 36), (80, 24), (56, 20)] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            let app = App {
+                command_palette: true,
+                command_query: "practice".into(),
+                ..Default::default()
+            };
+            terminal
+                .draw(|f| paint(f, &app, &Appearance::default(), 0.0))
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert!(text.contains("Try a practice project"));
+        }
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal
+            .draw(|f| paint(f, &App::default(), &Appearance::default(), 0.0))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(text.contains("WELCOME TO DORMANT"));
+        assert!(text.contains("Press Enter"));
+    }
     #[test]
     fn scenes_are_deterministic_and_clipped() {
         for (w, h) in [(136, 42), (80, 24), (56, 20)] {

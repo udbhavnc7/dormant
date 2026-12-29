@@ -123,12 +123,11 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
         os.write(master, keys)
 
     try:
-        wait_for(b'complete')
+        wait_for(b'Scan 1 complete')
         send(b'\r')
         wait_for(b'WHAT WOULD YOU LIKE TO DO?')
         send(b'\x1b[200~sleep\x1b[201~')
         wait_for(b'sleep_')
-        print('Filtered action screen:', repr(visible()), flush=True)
         send(b'\r')
         wait_for(b'PUT DEPENDENCIES TO SLEEP')
         assert (root / 'node_modules').is_dir(), 'Opening a review moved files'

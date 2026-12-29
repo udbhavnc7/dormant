@@ -65,15 +65,43 @@ jobs:
           }
           & (Join-Path $prefix 'dormanq.cmd') --help
           if ($LASTEXITCODE -ne 0) { throw 'Help failed' }
+          $localDir = Join-Path $env:RUNNER_TEMP 'npm local project'
+          npm install --prefix "$localDir" "$archive" --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Local npm installation failed' }
+          npm exec --prefix "$localDir" --offline -- dormanq --version
+          if ($LASTEXITCODE -ne 0) { throw 'Local npx-style launch failed' }
       - name: Install and launch through npm on Linux
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           prefix="$RUNNER_TEMP/npm prefix with spaces"
-          npm install --global --prefix "$prefix" package/*.tgz --ignore-scripts --no-audit --no-fund
+          archive="$(realpath package/*.tgz)"
+          npm install --global --prefix "$prefix" "$archive" --ignore-scripts --no-audit --no-fund
           test "$("$prefix/bin/dormanq" --version)" = 'dormant 0.2.0-beta.2'
           test "$("$prefix/bin/dormant" --version)" = 'dormant 0.2.0-beta.2'
           "$prefix/bin/dormanq" --help
+          local_dir="$RUNNER_TEMP/npm local project"
+          npm install --prefix "$local_dir" "$archive" --ignore-scripts --no-audit --no-fund
+          npm exec --prefix "$local_dir" --offline -- dormanq --version
+  download:
+    needs: [pack, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dormanq-npm-package
+          path: package
+      - name: Attach tested npm tarball to the public beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd package
+          sha256sum *.tgz > dormanq-0.2.0-beta.2.tgz.sha256
+          gh release upload v0.2.0-beta.2 *.tgz *.sha256
   publish:
     if: inputs.publish
     needs: [pack, install]
@@ -93,4 +121,4 @@ jobs:
       - name: Publish tested package
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish package/*.tgz --access public --tag latest --provenance
+        run: npm publish ./package/*.tgz --access public --tag latest --provenance

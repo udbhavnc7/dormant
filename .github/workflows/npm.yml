@@ -1,0 +1,96 @@
+name: npm package
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested dormanq package (requires npm authorization)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check registry name
+        run: |
+          node -e 'fetch("https://registry.npmjs.org/dormanq/latest").then(async r => { console.log("Registry response:", r.status); const p = await r.json(); console.log(JSON.stringify({name:p.name,version:p.version,repository:p.repository,error:p.error})); if (![200,404].includes(r.status)) process.exit(1); })'
+      - run: node --test npm/test/launcher.test.cjs
+      - run: python3 scripts/test_prepare_npm.py
+      - name: Bundle checksum-verified released binaries
+        run: python3 scripts/prepare_npm.py
+      - name: Pack public npm archive
+        working-directory: npm
+        run: npm pack --json > pack-result.json
+      - name: Verify packaged contents
+        working-directory: npm
+        run: |
+          node -e 'const p=require("./pack-result.json")[0]; const paths=new Set(p.files.map(f=>f.path)); for(const f of ["bin/dormant.cjs","native/win32-x64/dormant.exe","native/linux-x64/dormant","LICENSE","NOTICE","README.md"]) if(!paths.has(f)) throw Error("Missing: "+f); if(p.files.some(f=>/test|pack-result|release-manifest/.test(f.path))) throw Error("Unexpected package content"); console.log(p.filename, p.integrity);'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dormanq-npm-package
+          path: npm/*.tgz
+          if-no-files-found: error
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dormanq-npm-package
+          path: package
+      - name: Install and launch through npm on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = (Get-ChildItem package/*.tgz).FullName
+          $prefix = Join-Path $env:RUNNER_TEMP 'npm prefix with spaces'
+          npm install --global --prefix "$prefix" "$archive" --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm installation failed' }
+          foreach ($command in @('dormanq.cmd', 'dormant.cmd')) {
+            $version = & (Join-Path $prefix $command) --version
+            if ($LASTEXITCODE -ne 0 -or $version -ne 'dormant 0.2.0-beta.2') { throw "Launcher failed: $command / $version" }
+          }
+          & (Join-Path $prefix 'dormanq.cmd') --help
+          if ($LASTEXITCODE -ne 0) { throw 'Help failed' }
+      - name: Install and launch through npm on Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/npm prefix with spaces"
+          npm install --global --prefix "$prefix" package/*.tgz --ignore-scripts --no-audit --no-fund
+          test "$("$prefix/bin/dormanq" --version)" = 'dormant 0.2.0-beta.2'
+          test "$("$prefix/bin/dormant" --version)" = 'dormant 0.2.0-beta.2'
+          "$prefix/bin/dormanq" --help
+  publish:
+    if: inputs.publish
+    needs: [pack, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: dormanq-npm-package
+          path: package
+      - name: Publish tested package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish package/*.tgz --access public --tag latest --provenance

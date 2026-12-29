@@ -1,23 +1,26 @@
 # Verification status
 
-Final application revision 24f9af93c439f95c1c99e66b2f611cd7708088c3 passed GitHub Actions run 52361792163 on Windows, Linux and macOS: formatting, Clippy with warnings denied, regression tests and locked release builds.
+DORMANT v0.2.0-beta.1 adds a native Windows NTFS lifecycle backend.
 
-Linux additionally passed the real public npm restoration fixture, read-only fixture review rendering, and the 60-second real-terminal PTY performance/teardown check.
+## Verified builds
 
-Measured on Linux-7.0.0-1024-azure-x86_64-with-glibc2.43, a 120x36 truecolor PTY:
+- Application commit `44f7273bae1e83572369e0eefa2cbe7afc42c896` passed [Rust checks #17](https://github.com/udbhavnc7/dormant/actions/runs/52369641410) on Windows, Linux and macOS: formatting, Clippy with warnings denied, regression tests and locked release builds.
+- Candidate commit `99ad053305d1d24456a11941bff1a9b3a785c467` passed [Release native downloads #1](https://github.com/udbhavnc7/dormant/actions/runs/52370365357): tested native archives for Windows x86_64, Linux x86_64 built on Ubuntu 22.04, and macOS arm64. This was a build-only run; publication was deliberately skipped.
+- Both Windows and Linux passed the real public npm fixture: direct sleep/wake and rehearsal/reclaim/regeneration reproduced complete original file fingerprints. Lifecycle scripts never ran. Windows CI used Node.js 22.
+- The downloaded Windows archive and executable were verified locally on 29 December 2026. Interactive CLI sleep/wake restored all eight disposable fixture files byte-for-byte, returned to `awake`, and a fresh scan reported zero blockers.
 
-| Measurement | Observed |
-| --- | --- |
-| Idle measurement | 60 seconds |
-| CPU, percent of one core | 0.45% |
-| Input-to-picker p95 | 2.091 ms |
-| Original terminal mode restored | Yes |
-| Exit code | 0 |
+Windows regression coverage includes stable file IDs, held writers, pinned ancestors, junctions, UNC refusal, hard links, file/directory streams, collision protection, all filename buffer alignments, canonical home/system roots, private state setup, interrupted moves, partial purge recovery, changed tools, changed manifests and protected-source preservation.
 
-These are measurements from the CI reference machine, not guarantees for every terminal or computer. Build artifacts include performance.json and a real renderer-generated fixture review.svg. The SVG is a review screen, not a simulated success receipt.
+The native archives include the executable, README, LICENSE and NOTICE. SHA-256 checksums accompany them. Windows/macOS binaries are unsigned. Cargo is needed only to build from source, never to run a downloaded executable.
 
-An earlier local Windows smoke test also confirmed valid JSON scanning, preserved fixture fingerprints, atomic replacement of saved themes and exit code 3 for non-interactive sleep attempts.
+## Platform boundaries
 
-Known capability limits: native Windows/macOS mutations are unavailable; those platforms support inspection and the terminal UI. Linux mutations require local ext4/tmpfs and the necessary filesystem capabilities. Additional ecosystems, allocated-byte accounting, automatic cleanup, storage budgets and migration are not implemented. Partial purge conflicts deliberately require manual inspection.
+Windows mutations require a fixed local NTFS volume and private same-volume state outside all projects. Network/removable drives, junctions, cloud placeholders, alternate streams and hard links are refused. Windows has no unprivileged directory-fsync equivalent: journal reconciliation is available, but sudden power-loss durability is not guaranteed. State roots must be dedicated directories; unrelated nonempty directories are refused before permission changes. Ordinary other users are refused by the state DACL; privileged SYSTEM/Administrators may retain access.
 
-Workflow infrastructure emitted Node.js action-runtime deprecation notices; application formatting, Clippy, tests and release checks passed.
+Linux mutations require local ext4/tmpfs, `/proc`, pinned descriptors and collision-safe rename support. macOS currently supports inspection, Git audit and the terminal UI; native APFS mutation guards remain unimplemented. Additional ecosystems, automatic cleanup and automatic identity migration are not implemented. Existing v0.1.0 Windows registrations require a reviewed fresh state root because their identity format differs. Partial purge conflicts preserve evidence and require manual inspection.
+
+## Earlier terminal measurement
+
+The earlier Linux application revision `24f9af9` passed a 60-second 120x36 truecolor PTY check in run `52361792163`: idle CPU 0.45% of one core, input-to-picker p95 2.091 ms, original terminal mode restored, exit code zero. These are historical reference-machine measurements, not guarantees for every computer. The newer normal CI also runs the terminal performance/teardown check.
+
+GitHub Actions emitted infrastructure action-runtime deprecation notices; application formatting, Clippy, tests and native build checks passed. The repository remains private until its owner authorizes public visibility and beta publication.

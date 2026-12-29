@@ -297,7 +297,15 @@ pub(crate) mod native {
     use fs2::FileExt;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
-    pub fn lock(store: &Store, id: &str) -> Result<fs::File> {
+    pub struct ProjectLock(fs::File);
+    impl Drop for ProjectLock {
+        fn drop(&mut self) {
+            // Explicit unlock also releases a shared open-file description briefly
+            // inherited by a concurrently spawned child before its exec.
+            let _ = FileExt::unlock(&self.0);
+        }
+    }
+    pub fn lock(store: &Store, id: &str) -> Result<ProjectLock> {
         if id.len() != 33 || !id.starts_with('p') || !id[1..].bytes().all(|c| c.is_ascii_hexdigit())
         {
             bail!("Invalid registered project identity");
@@ -317,7 +325,7 @@ pub(crate) mod native {
         let file = options.open(path)?;
         file.try_lock_exclusive()
             .context("Another operation holds the project lock")?;
-        Ok(file)
+        Ok(ProjectLock(file))
     }
     pub fn vault(store: &Store) -> Result<Dir> {
         let home = Dir::open(&store.home)?;
@@ -622,7 +630,9 @@ mod tests {
                     })
                     .is_err()
                 );
-                let receipt = recovery(&s, &p.id, true).unwrap();
+                let receipt = recovery(&s, &p.id, true)
+                    .with_context(|| format!("recovery after {action}/{phase}"))
+                    .unwrap();
                 assert!(matches!(receipt.state.as_str(), "awake" | "sleeping"));
                 if receipt.state == "sleeping" {
                     execute(&s, &review(&s, &p.id, "wake").unwrap()).unwrap();

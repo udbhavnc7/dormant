@@ -421,7 +421,7 @@ impl App {
                         }
                         self.selected = self.projects.len().saturating_sub(1);
                         self.info_next = Some("actions");
-                        self.info = Some("PROJECT ADDED\n\nNo project files have moved.\n\n1. Enter opens your project actions.\n3. Choose Put dependencies to sleep to put node_modules aside.\n4. Choose Restore dependencies to bring it back.\n\nTo save disk space, first Check reinstall works, then Free disk space. Sleep itself frees 0 B.\n\nPractice project? Its synthetic dependency supports sleep/restore only. Run node index.js in its folder to verify the result.".into());
+                        self.info = Some("PROJECT ADDED\n\nNo project files have moved.\n\n1. Enter opens your project actions.\n2. Choose Put dependencies to sleep to put node_modules aside.\n3. Choose Restore dependencies to bring it back.\n\nTo save disk space, first Check reinstall works, then Free disk space. Sleep itself frees 0 B.\n\nPractice project? Its synthetic dependency supports sleep/restore only. Run node index.js in its folder to verify the result.".into());
                         self.start_scan();
                     }
                     Err(e) => {

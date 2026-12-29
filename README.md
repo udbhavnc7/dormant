@@ -6,6 +6,20 @@ DORMANT is a native Rust terminal application for managing the generated depende
 
 ## Use DORMANT
 
+### npm distribution: dormanq (publication pending)
+
+The npm installer is prepared under **dormanq**; the unrelated `dormant` npm name is already owned by another project. The package bundles the checksum-verified native Windows x64 and Linux x64 executables, with no Rust build, install hook or extra GitHub download when launched. Both `dormanq` and `dormant` command aliases are provided. Node.js 18 or newer is required.
+
+The registry publish still requires npm account authorization. **Do not use these registry commands until publication is confirmed:**
+
+```sh
+npm install -g dormanq
+dormanq
+# Alternatively: npm install dormanq, then npx dormanq
+```
+
+See [npm/README.md](npm/README.md) for the package's supported platforms and behavior. `.github/workflows/npm.yml` assembles the checked tarball and tests global and local npm installation on Windows and Linux with install scripts disabled. Once those tests pass, it attaches the npm tarball and checksum to the existing beta release. Registry publishing is a separate explicit workflow option and requires npm authorization.
+
 | Download | Platform capability |
 | --- | --- |
 | [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/dormant-v0.2.0-beta.2-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |

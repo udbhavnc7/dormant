@@ -10,3 +10,9 @@ __pycache__/
 *.pyc
 /performance.json
 /review.svg
+
+/npm/native/
+/npm/LICENSE
+/npm/NOTICE
+/npm/*.tgz
+/npm/node_modules/

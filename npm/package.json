@@ -1,0 +1,50 @@
+{
+  "name": "dormanq",
+  "version": "0.2.0-beta.2",
+  "description": "A native terminal workspace for resting npm projects and restoring their dependencies",
+  "license": "Apache-2.0",
+  "author": "Udbhav N C",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/udbhavnc7/dormant.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/udbhavnc7/dormant#readme",
+  "bugs": "https://github.com/udbhavnc7/dormant/issues",
+  "bin": {
+    "dormanq": "bin/dormant.cjs",
+    "dormant": "bin/dormant.cjs"
+  },
+  "files": [
+    "bin/",
+    "native/",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "win32",
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "keywords": [
+    "cli",
+    "terminal",
+    "tui",
+    "node_modules",
+    "disk-space",
+    "rust"
+  ],
+  "scripts": {
+    "test": "node --test test/launcher.test.cjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "latest"
+  }
+}

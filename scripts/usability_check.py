@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
             if process.poll() is not None:
                 raise RuntimeError('Terminal exited during the usability check')
             if time.monotonic() > deadline:
-                raise RuntimeError(f'Terminal did not show {text!r}; screen={visible()!r}')
+                raise RuntimeError(f'Terminal did not show {text!r}; screen={visible()!r}; first redraw={bytes(stream[:7000])!r}')
             if select.select([master], [], [], 0.05)[0]:
                 data = os.read(master, 65536)
                 stream.extend(data)
@@ -128,6 +128,7 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
         wait_for(b'WHAT WOULD YOU LIKE TO DO?')
         send(b'\x1b[200~sleep\x1b[201~')
         wait_for(b'sleep_')
+        print('Filtered action screen:', repr(visible()), flush=True)
         send(b'\r')
         wait_for(b'PUT DEPENDENCIES TO SLEEP')
         assert (root / 'node_modules').is_dir(), 'Opening a review moved files'

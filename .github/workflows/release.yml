@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Source branch or commit for a build-only candidate
+        description: Source branch or commit (publishing requires an exact 40-character commit SHA)
         required: true
         default: main
         type: string
@@ -11,6 +11,14 @@ on:
         description: Version label (for example v0.2.0-beta.1)
         required: true
         type: string
+      publish:
+        description: Publish this checked candidate as a prerelease
+        default: false
+        type: boolean
+      include_macos:
+        description: Include macOS inspection build (requires an available macOS runner)
+        default: true
+        type: boolean
   release:
     types: [published]
 permissions:
@@ -20,12 +28,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' && !inputs.include_macos) && '["ubuntu-22.04","windows-latest"]' || '["ubuntu-22.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.event.release.tag_name || github.ref_name }}
+      - name: Require pinned source for publication
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.ref }}
+        run: '[[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -47,18 +61,25 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
         run: python3 scripts/package_release.py --version "$RELEASE_TAG"
         if: runner.os != 'Windows'
+      - name: Verify Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows_install_smoke.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error
   publish:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name }}
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -69,10 +90,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+          SOURCE_REF: ${{ inputs.ref || github.event.release.tag_name }}
         run: |
+          set -euo pipefail
           cat dist/*.sha256 > dist/SHA256SUMS
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS
           else
-            gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --verify-tag --prerelease --title "DORMANT $RELEASE_TAG" --notes "Native builds for Windows local NTFS, Linux ext4/tmpfs, and macOS inspection. See README for installation, restrictions and checksums."
+            gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --target "$SOURCE_REF" --prerelease --title "DORMANT $RELEASE_TAG" --notes-file RELEASE_NOTES.md
           fi

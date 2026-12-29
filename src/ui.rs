@@ -1409,6 +1409,17 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             modal,
         );
     } else if app.review {
+        if !review_viewport_ok(area.width, area.height) {
+            frame.render_widget(Clear, area);
+            frame.render_widget(
+                Paragraph::new("Enlarge this terminal\n\nMinimum size: 56 columns x 20 rows.\nConfirmation is paused.\n\nEsc cancels the review.")
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)))
+                    .style(Style::default().bg(p.bg).fg(p.warning)),
+                area,
+            );
+            return;
+        }
         let modal = center(area, 76, 22);
         frame.render_widget(Clear, modal);
         let name = app
@@ -1824,6 +1835,27 @@ mod tests {
         assert!(!review_viewport_ok(40, 12));
         assert!(!review_viewport_ok(80, 15));
         assert!(review_viewport_ok(56, 20));
+    }
+    #[test]
+    fn small_review_explains_why_confirmation_is_paused() {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 12)).unwrap();
+        let app = App {
+            review: true,
+            ..Default::default()
+        };
+        terminal
+            .draw(|f| paint(f, &app, &Appearance::default(), 0.0))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(text.contains("Enlarge this terminal"));
+        assert!(text.contains("Confirmation is paused."));
+        assert!(!text.contains("Enter confirm"));
     }
     #[test]
     fn guided_review_stays_on_the_original_project_without_moving_files() -> Result<()> {

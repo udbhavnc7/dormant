@@ -65,6 +65,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/windows_install_smoke.ps1
+      - name: Verify the real terminal user journey
+        if: runner.os == 'Linux'
+        run: python3 scripts/usability_check.py target/release/dormant
+      - name: Render actual welcome and action previews
+        if: runner.os == 'Linux'
+        run: cargo run --locked --example welcome_preview -- dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.os }}
@@ -94,8 +100,9 @@ jobs:
         run: |
           set -euo pipefail
           cat dist/*.sha256 > dist/SHA256SUMS
+          (cd dist && sha256sum *.svg) >> dist/SHA256SUMS
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS
+            gh release upload "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*.svg dist/SHA256SUMS
           else
-            gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/SHA256SUMS --target "$SOURCE_REF" --prerelease --title "DORMANT $RELEASE_TAG" --notes-file RELEASE_NOTES.md
+            gh release create "$RELEASE_TAG" dist/*.zip dist/*.tar.gz dist/*.svg dist/SHA256SUMS --target "$SOURCE_REF" --prerelease --title "DORMANT $RELEASE_TAG" --notes-file RELEASE_NOTES.md
           fi

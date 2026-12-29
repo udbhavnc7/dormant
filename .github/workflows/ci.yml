@@ -34,6 +34,9 @@ jobs:
       - name: Render real fixture review
         if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked --example review_snapshot -- review.svg
+      - name: Real terminal user journey
+        if: matrix.os == 'ubuntu-latest'
+        run: python scripts/usability_check.py target/release/dormant
       - name: Render terminal welcome and actions
         if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked --example welcome_preview -- previews
@@ -47,5 +50,6 @@ jobs:
             target/release/dormant
             target/release/dormant.exe
             performance.json
+            usability.json
             review.svg
             previews/*.svg

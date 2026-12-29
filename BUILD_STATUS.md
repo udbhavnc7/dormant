@@ -23,4 +23,4 @@ Linux mutations require local ext4/tmpfs, `/proc`, pinned descriptors and collis
 
 The earlier Linux application revision `24f9af9` passed a 60-second 120x36 truecolor PTY check in run `52361792163`: idle CPU 0.45% of one core, input-to-picker p95 2.091 ms, original terminal mode restored, exit code zero. These are historical reference-machine measurements, not guarantees for every computer. The newer normal CI also runs the terminal performance/teardown check.
 
-GitHub Actions emitted infrastructure action-runtime deprecation notices; application formatting, Clippy, tests and native build checks passed. The repository remains private until its owner authorizes public visibility and beta publication.
+GitHub Actions emitted infrastructure action-runtime deprecation notices; application formatting, Clippy, tests and native build checks passed. The repository is public. [DORMANT v0.2.0-beta.1](https://github.com/udbhavnc7/dormant/releases/tag/v0.2.0-beta.1) was published on 29 December 2026 with owner approval. Native assets and SHA256SUMS are attached by the release workflow after its checks pass.

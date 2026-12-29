@@ -13,8 +13,9 @@ foreach ($filename in @('dormant.exe', 'START-DORMANT.cmd', 'INSTALL-DORMANT.cmd
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Installer failed' }
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\DORMANT'
 $binary = Join-Path $installDir 'dormant.exe'
+$expectedVersion = 'dormant ' + [regex]::Match((Get-Content -LiteralPath 'Cargo.toml' -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 $version = & $binary --version
-if ($LASTEXITCODE -ne 0 -or $version -ne 'dormant 0.2.0-beta.2') { throw "Unexpected installed version: $version" }
+if ($LASTEXITCODE -ne 0 -or $version -ne $expectedVersion) { throw "Unexpected installed version: $version" }
 if (-not (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $installDir)) { throw 'User PATH entry missing' }
 if (-not (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'DORMANT.lnk'))) { throw 'Start menu shortcut missing' }
 # A second install must not duplicate PATH entries or fail on an existing shortcut.

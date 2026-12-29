@@ -101,7 +101,14 @@ jobs:
           set -euo pipefail
           cd package
           sha256sum *.tgz > dormanq-0.2.0-beta.2.tgz.sha256
-          gh release upload v0.2.0-beta.2 *.tgz *.sha256
+          local_digest="$(sha256sum dormanq-0.2.0-beta.2.tgz | cut -d ' ' -f 1)"
+          remote_digest="$(gh api "repos/$GH_REPO/releases/tags/v0.2.0-beta.2" --jq '.assets[] | select(.name == "dormanq-0.2.0-beta.2.tgz") | .digest')"
+          if [ -n "$remote_digest" ]; then
+            test "$remote_digest" = "sha256:$local_digest" || { echo 'Existing npm tarball differs; use a new package version.'; exit 1; }
+            echo 'The same checked npm tarball is already attached.'
+          else
+            gh release upload v0.2.0-beta.2 *.tgz *.sha256
+          fi
   publish:
     if: inputs.publish
     needs: [pack, install]

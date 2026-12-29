@@ -1,17 +1,17 @@
 {
-  "version": "0.2.0-beta.2",
+  "version": "0.2.0-beta.3",
   "repository": "udbhavnc7/dormant",
   "platforms": {
     "win32-x64": {
-      "archive": "dormant-v0.2.0-beta.2-windows-x86_64.zip",
-      "sha256": "5ad3cead4c9e7c79b5a138addfe26eedec9c0337415619e79ffb5f5c6fdfe21c",
-      "member": "dormant-v0.2.0-beta.2-windows-x86_64/dormant.exe",
+      "archive": "dormant-v0.2.0-beta.3-windows-x86_64.zip",
+      "sha256": "808b5d34cbd21d20735ca69e36dfca4c019fcb20fbb26697fddbd411f2cbab1c",
+      "member": "dormant-v0.2.0-beta.3-windows-x86_64/dormant.exe",
       "binary": "dormant.exe"
     },
     "linux-x64": {
-      "archive": "dormant-v0.2.0-beta.2-linux-x86_64.tar.gz",
-      "sha256": "fd0dd16b0fd82687030c413d08da191fedd157c548907f73e416964d1d18cedc",
-      "member": "dormant-v0.2.0-beta.2-linux-x86_64/dormant",
+      "archive": "dormant-v0.2.0-beta.3-linux-x86_64.tar.gz",
+      "sha256": "5caa0095b98ffb415e9de3b8038a986ea05bdf08775cc7e91a5a004738d09849",
+      "member": "dormant-v0.2.0-beta.3-linux-x86_64/dormant",
       "binary": "dormant"
     }
   }

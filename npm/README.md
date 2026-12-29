@@ -17,6 +17,8 @@ Or install in a project with `npm install dormanq`, then run `npx dormant`. No R
 
 Press **Enter** to open actions. Type `practice` to find **Try a practice project**, or press **n** to paste your own npm project folder. Use arrows and Enter to choose an action; Esc cancels a review.
 
+Choose **Free space step by step** for a guided explanation of all three reviews. The menu follows your project state, and completion screens explain what changed. Choose **Replay welcome** to see the animated splash, or open **Settings / themes** for motion and appearance controls.
+
 - **Put dependencies to sleep** moves `node_modules` into private storage. This frees **0 B**.
 - **Restore dependencies** brings them back. Run your app normally to verify it starts.
 - **Check reinstall works** verifies an exact npm reinstall (needs Node/npm and network).

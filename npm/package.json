@@ -1,6 +1,6 @@
 {
   "name": "dormanq",
-  "version": "0.2.0-beta.2",
+  "version": "0.2.0-beta.3",
   "description": "A native terminal workspace for resting npm projects and restoring their dependencies",
   "license": "Apache-2.0",
   "author": "Udbhav N C",

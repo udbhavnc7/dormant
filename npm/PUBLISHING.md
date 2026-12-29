@@ -5,12 +5,12 @@ The application is DORMANT. The npm package is `dormanq`, with both `dormanq` an
 The first npm registry publication needs an npm account with permission to create `dormanq`. Do not put login credentials, access tokens or one-time codes into Git commits, issues or workflow logs.
 
 1. Run the **npm package** GitHub workflow with publication unchecked. It builds the tarball from checksum-pinned official native archives, tests global and local installation on Windows/Linux with install scripts disabled, and attaches the tested tarball and checksum to the beta release.
-2. Download `dormanq-0.2.0-beta.2.tgz` and its `.sha256` file from the release. Verify the checksum before publishing.
+2. Download `dormanq-0.2.0-beta.3.tgz` and its `.sha256` file from the release. Verify the checksum before publishing.
 3. On your own machine, open a terminal in the download directory:
 
 ```sh
 npm login
-npm publish ./dormanq-0.2.0-beta.2.tgz --access public --tag latest
+npm publish ./dormanq-0.2.0-beta.3.tgz --access public --tag latest
 ```
 
 Complete npm's normal authentication and any requested second factor. `latest` is explicit so the requested unversioned install command resolves to this clearly documented beta.

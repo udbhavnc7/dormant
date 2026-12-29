@@ -73,8 +73,9 @@ mod tests {
         assert!(!root.starts_with(&store.home));
         assert_ne!(root, practice_root(&store.home)?);
         let project = store.add(&root)?;
-        assert!(crate::scan::scan(&project).blockers.is_empty());
+        let report = crate::scan::scan(&project);
         if crate::lifecycle::supported() {
+            assert!(report.blockers.is_empty(), "{:?}", report.blockers);
             let before = fs::read(root.join("node_modules/dormant-practice/index.js"))?;
             let sleep = crate::lifecycle::review(&store, &project.id, "sleep")?;
             crate::lifecycle::execute(&store, &sleep)?;
@@ -84,6 +85,13 @@ mod tests {
             assert_eq!(
                 before,
                 fs::read(root.join("node_modules/dormant-practice/index.js"))?
+            );
+        } else {
+            assert!(!report.blockers.is_empty());
+            assert!(crate::lifecycle::review(&store, &project.id, "sleep").is_err());
+            assert!(
+                root.join("node_modules/dormant-practice/index.js")
+                    .is_file()
             );
         }
         Ok(())

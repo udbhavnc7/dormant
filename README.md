@@ -6,6 +6,13 @@ DORMANT is a native Rust terminal application for managing the generated depende
 
 ## Use DORMANT
 
+| Download | Platform capability |
+| --- | --- |
+| [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |
+| [Linux x86_64 archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-linux-x86_64.tar.gz) | Native lifecycle operations on local ext4/tmpfs |
+| [macOS Apple Silicon archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-macos-arm64.tar.gz) | Inspection, Git audit and visual themes |
+| [SHA256SUMS](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/SHA256SUMS) | Archive checksums |
+
 Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/releases). Release assets contain the executable, this README and Apache license. No Rust installation or GitHub login is needed for public release downloads. Development builds are also available in Actions.
 
 ### Windows (PowerShell)

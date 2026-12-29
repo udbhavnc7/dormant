@@ -34,6 +34,9 @@ jobs:
       - name: Render real fixture review
         if: matrix.os == 'ubuntu-latest'
         run: cargo run --locked --example review_snapshot -- review.svg
+      - name: Render terminal welcome and actions
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo run --locked --example welcome_preview -- previews
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -45,3 +48,4 @@ jobs:
             target/release/dormant.exe
             performance.json
             review.svg
+            previews/*.svg

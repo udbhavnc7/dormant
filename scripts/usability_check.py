@@ -55,6 +55,22 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
                 if command in ('H', 'f'):
                     cursor[:] = [(values[0] or 1) - 1,
                                  (values[1] if len(values) > 1 and values[1] else 1) - 1]
+                elif command in ('A', 'B', 'C', 'D', 'E', 'F'):
+                    amount = values[0] or 1
+                    if command in ('A', 'F'):
+                        cursor[0] = max(0, cursor[0] - amount)
+                    elif command in ('B', 'E'):
+                        cursor[0] += amount
+                    elif command == 'C':
+                        cursor[1] += amount
+                    else:
+                        cursor[1] = max(0, cursor[1] - amount)
+                    if command in ('E', 'F'):
+                        cursor[1] = 0
+                elif command in ('G', '`'):
+                    cursor[1] = (values[0] or 1) - 1
+                elif command == 'd':
+                    cursor[0] = (values[0] or 1) - 1
                 elif command == 'J' and values[0] in (2, 3):
                     for row in screen:
                         row[:] = [' '] * len(row)

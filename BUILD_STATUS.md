@@ -1,9 +1,16 @@
 # Verification status
 
-## v0.2.0-beta.2 usability candidate
+## v0.2.0-beta.2 usability release
 
-Adds an Enter-driven action menu, first-run guidance, quoted path input, completion explanations, an offline practice project, and portable Windows launch/install helpers. Lifecycle guards are unchanged. New coverage exercises practice registration and reversible sleep/restore. Local Rust formatting, Python packaging syntax and PowerShell syntax checks passed; a full local build is blocked by unavailable crates.io DNS and an uncached ctrlc dependency. See the candidate CI run for native build/test results; beta.1 results below do not validate these changes.
+Published [v0.2.0-beta.2](https://github.com/udbhavnc7/dormant/releases/tag/v0.2.0-beta.2) with Windows x86_64 and Linux x86_64 packages. [Release native downloads #3](https://github.com/udbhavnc7/dormant/actions/runs/52469232367) passed at pinned commit `7a5d097d7b2d63dea30c71af8b0a93d292780865`: formatting, Clippy, regression tests, real public npm restoration, release compilation, archive packaging and repeated Windows user installation including Start shortcut and PATH checks. Linux was built on Ubuntu 22.04. The publisher verified the package version label, generated SHA256SUMS and attached the archives automatically.
 
+Adds an Enter-driven action menu, first-run guidance, quoted path input, completion explanations, an offline practice project, and portable Windows launch/install helpers. Lifecycle guards are unchanged. New coverage exercises practice registration and reversible sleep/restore plus small terminal rendering. Interrupted reclaim coverage repeats four interruption points 20 times. One earlier Linux run refused recovery unexpectedly; the expanded diagnostics and release tests subsequently passed, but the earlier intermittent refusal has not been explained. Recovery still preserves evidence and refuses unsafe continuation; partial purges can require manual inspection.
+
+macOS is not included in this release. The previous inspection-only beta remains available. A macOS-only test assumption was corrected on main to expect unsupported mutation refusal; that test-only follow-up is outside the release tag. Local Rust formatting, packaging layout and PowerShell syntax checks passed. A full local Rust build remains blocked by unavailable crates.io DNS and an uncached dependency; validation above was performed on GitHub's native runners.
+
+Published archive SHA256 values:
+- Windows: `5ad3cead4c9e7c79b5a138addfe26eedec9c0337415619e79ffb5f5c6fdfe21c`
+- Linux: `fd0dd16b0fd82687030c413d08da191fedd157c548907f73e416964d1d18cedc`
 
 DORMANT v0.2.0-beta.1 adds a native Windows NTFS lifecycle backend.
 

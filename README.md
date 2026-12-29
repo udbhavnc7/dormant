@@ -8,14 +8,14 @@ DORMANT is a native Rust terminal application for managing the generated depende
 
 | Download | Platform capability |
 | --- | --- |
-| [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |
-| [Linux x86_64 archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-linux-x86_64.tar.gz) | Native lifecycle operations on local ext4/tmpfs |
+| [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/dormant-v0.2.0-beta.2-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |
+| [Linux x86_64 archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/dormant-v0.2.0-beta.2-linux-x86_64.tar.gz) | Native lifecycle operations on local ext4/tmpfs |
 | [macOS Apple Silicon archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-macos-arm64.tar.gz) | Inspection, Git audit and visual themes |
-| [SHA256SUMS](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/SHA256SUMS) | Archive checksums |
+| [SHA256SUMS](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/SHA256SUMS) | Archive checksums |
 
 Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/releases). Release assets contain the executable, this README and Apache license. No Rust installation or GitHub login is needed for public release downloads. Development builds are also available in Actions.
 
-### Easy start on Windows (next build)
+### Easy start on Windows
 
 1. Download the Windows ZIP and **Extract All** in File Explorer.
 2. Double-click **START-DORMANT.cmd**. No terminal commands or Rust installation needed.
@@ -24,9 +24,9 @@ Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/r
 
 Optional: double-click **INSTALL-DORMANT.cmd** to install for your Windows user, add a Start menu shortcut, and add `dormant` to your user PATH. Open a new terminal afterward. Installation does not need administrator access or download anything. If local PowerShell policy blocks the optional installer, use the portable launcher.
 
-**The currently published v0.2.0-beta.1 ZIP does not contain these new helpers yet.** For that release, extract the ZIP, type `cmd` in File Explorer's address bar, press Enter, and run `dormant.exe`.
+The Windows and Linux downloads are v0.2.0-beta.2. macOS remains on the previous inspection-only beta.
 
-From a new build in CMD:
+After installing, open a new CMD window:
 
 ```cmd
 dormant
@@ -45,8 +45,8 @@ Use a fixed local NTFS drive for Windows lifecycle operations. If the project is
 Choose the archive matching your architecture, extract it, and run `./dormant`. For example on Linux x86_64:
 
 ```sh
-tar -xzf dormant-v0.2.0-beta.1-linux-x86_64.tar.gz
-cd dormant-v0.2.0-beta.1-linux-x86_64
+tar -xzf dormant-v0.2.0-beta.2-linux-x86_64.tar.gz
+cd dormant-v0.2.0-beta.2-linux-x86_64
 ./dormant
 # Optional: install into your own executable directory
 mkdir -p "$HOME/.local/bin"

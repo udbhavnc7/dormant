@@ -1,5 +1,10 @@
 # Verification status
 
+## v0.2.0-beta.2 usability candidate
+
+Adds an Enter-driven action menu, first-run guidance, quoted path input, completion explanations, an offline practice project, and portable Windows launch/install helpers. Lifecycle guards are unchanged. New coverage exercises practice registration and reversible sleep/restore. Local Rust formatting, Python packaging syntax and PowerShell syntax checks passed; a full local build is blocked by unavailable crates.io DNS and an uncached ctrlc dependency. See the candidate CI run for native build/test results; beta.1 results below do not validate these changes.
+
+
 DORMANT v0.2.0-beta.1 adds a native Windows NTFS lifecycle backend.
 
 ## Verified builds

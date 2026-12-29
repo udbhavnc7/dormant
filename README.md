@@ -15,19 +15,30 @@ DORMANT is a native Rust terminal application for managing the generated depende
 
 Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/releases). Release assets contain the executable, this README and Apache license. No Rust installation or GitHub login is needed for public release downloads. Development builds are also available in Actions.
 
-### Windows (PowerShell)
+### Easy start on Windows (next build)
 
-Download `dormant-v0.2.0-beta.1-windows-x86_64.zip`, extract it, open PowerShell in the extracted folder, then run:
+1. Download the Windows ZIP and **Extract All** in File Explorer.
+2. Double-click **START-DORMANT.cmd**. No terminal commands or Rust installation needed.
+3. In DORMANT, press **Enter** for actions. Choose **Try a practice project** to learn without using your own code, or press **n** and paste your npm project folder.
+4. Choose **Put dependencies to sleep**, read the review, then confirm. Choose **Restore dependencies** to bring them back.
 
-```powershell
-.\dormant.exe
-.\dormant.exe add "C:\dev\my-project"
-.\dormant.exe scan --json
-.\dormant.exe sleep my-project
-.\dormant.exe wake my-project
+Optional: double-click **INSTALL-DORMANT.cmd** to install for your Windows user, add a Start menu shortcut, and add `dormant` to your user PATH. Open a new terminal afterward. Installation does not need administrator access or download anything. If local PowerShell policy blocks the optional installer, use the portable launcher.
+
+**The currently published v0.2.0-beta.1 ZIP does not contain these new helpers yet.** For that release, extract the ZIP, type `cmd` in File Explorer's address bar, press Enter, and run `dormant.exe`.
+
+From a new build in CMD:
+
+```cmd
+dormant
+dormant demo
+dormant add "C:\dev\my-project"
 ```
 
-Run from the extracted folder, or put its full directory on your **user PATH** to use `dormant` from any terminal. A 120 × 36 terminal with a Unicode font works well. Do not run as Administrator. Windows builds are currently unsigned; check the archive against the published `SHA256SUMS` using `Get-FileHash .\dormant-v0.2.0-beta.1-windows-x86_64.zip -Algorithm SHA256`.
+**How to know it works:** after Sleep, `node_modules` disappears from the project folder; after Restore, it returns. Run your project's usual app command to check it starts. The Activity page records outcomes. The offline practice project supports this round trip; with Node installed, run `node index.js` in its folder to see `DORMANT practice works`. It intentionally cannot pass an npm reinstall check.
+
+**How to free disk space:** Sleep alone frees **0 B**. Choose **Check reinstall works** on the sleeping project (requires Node/npm and network), then separately choose **Free disk space (delete snapshot)**. Review the consequences and type the project ID to confirm deletion. Later restoration needs npm and network and can fail if matching packages become unavailable.
+
+Use a fixed local NTFS drive for Windows lifecycle operations. If the project is on another drive, set `DORMANT_DATA_DIR` to a dedicated private directory on that drive, outside the project, before registering it. Stop your project's development server before sleeping it. A Unicode terminal at least 100 columns wide gives the best layout; `t` opens appearance settings and ASCII mode.
 
 ### Linux / macOS
 
@@ -81,6 +92,7 @@ Linux mutation support requires `/proc`, pinned directory handles and collision-
 
 | Key | Action |
 | --- | --- |
+| Enter | Open actions; arrows choose, Enter selects |
 | `n` | Register an explicit project root |
 | `j` / `k`, arrows | Select project |
 | `/` | Filter projects |

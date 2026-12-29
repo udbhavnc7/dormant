@@ -61,7 +61,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'npm installation failed' }
           foreach ($command in @('dormanq.cmd', 'dormant.cmd')) {
             $version = & (Join-Path $prefix $command) --version
-            if ($LASTEXITCODE -ne 0 -or $version -ne 'dormant 0.2.0-beta.2') { throw "Launcher failed: $command / $version" }
+            if ($LASTEXITCODE -ne 0 -or $version -ne 'dormant 0.2.0-beta.3') { throw "Launcher failed: $command / $version" }
           }
           & (Join-Path $prefix 'dormanq.cmd') --help
           if ($LASTEXITCODE -ne 0) { throw 'Help failed' }
@@ -77,8 +77,8 @@ jobs:
           prefix="$RUNNER_TEMP/npm prefix with spaces"
           archive="$(realpath package/*.tgz)"
           npm install --global --prefix "$prefix" "$archive" --ignore-scripts --no-audit --no-fund
-          test "$("$prefix/bin/dormanq" --version)" = 'dormant 0.2.0-beta.2'
-          test "$("$prefix/bin/dormant" --version)" = 'dormant 0.2.0-beta.2'
+          test "$("$prefix/bin/dormanq" --version)" = 'dormant 0.2.0-beta.3'
+          test "$("$prefix/bin/dormant" --version)" = 'dormant 0.2.0-beta.3'
           "$prefix/bin/dormanq" --help
           local_dir="$RUNNER_TEMP/npm local project"
           npm install --prefix "$local_dir" "$archive" --ignore-scripts --no-audit --no-fund
@@ -100,14 +100,14 @@ jobs:
         run: |
           set -euo pipefail
           cd package
-          sha256sum *.tgz > dormanq-0.2.0-beta.2.tgz.sha256
-          local_digest="$(sha256sum dormanq-0.2.0-beta.2.tgz | cut -d ' ' -f 1)"
-          remote_digest="$(gh api "repos/$GH_REPO/releases/tags/v0.2.0-beta.2" --jq '.assets[] | select(.name == "dormanq-0.2.0-beta.2.tgz") | .digest')"
+          sha256sum *.tgz > dormanq-0.2.0-beta.3.tgz.sha256
+          local_digest="$(sha256sum dormanq-0.2.0-beta.3.tgz | cut -d ' ' -f 1)"
+          remote_digest="$(gh api "repos/$GH_REPO/releases/tags/v0.2.0-beta.3" --jq '.assets[] | select(.name == "dormanq-0.2.0-beta.3.tgz") | .digest')"
           if [ -n "$remote_digest" ]; then
             test "$remote_digest" = "sha256:$local_digest" || { echo 'Existing npm tarball differs; use a new package version.'; exit 1; }
             echo 'The same checked npm tarball is already attached.'
           else
-            gh release upload v0.2.0-beta.2 *.tgz *.sha256
+            gh release upload v0.2.0-beta.3 *.tgz *.sha256
           fi
   publish:
     if: inputs.publish

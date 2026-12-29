@@ -2,7 +2,13 @@
 
 **Let a project rest. Keep the work that matters.**
 
-DORMANT is a native Rust terminal application for managing the generated dependencies of single-package npm projects. Sleep moves reviewed `node_modules` into private quarantine and frees **zero bytes**. Wake restores it directly. Reclaim is a separate irreversible action, permitted only after an exact restoration rehearsal.
+DORMANT helps you put an unused npm project aside and bring it back when you need it. Open it, choose a project, and follow the actions on screen. Your source code stays in place.
+
+**Want disk space back?** Choose **Free space step by step**. DORMANT first saves your dependencies, checks that npm can reproduce them, then asks you to review deleting the saved copy. Only that final step frees space. Restoring after deletion needs matching Node/npm and internet, and packages can become unavailable.
+
+**Just learning?** Choose **Try a practice project**. It creates tiny offline files for a sleep-and-restore round trip. No real project is needed.
+
+DORMANT currently supports single-package npm projects on Windows NTFS and Linux ext4/tmpfs. The native application does not need Rust installed.
 
 ## Use DORMANT
 
@@ -22,10 +28,10 @@ See [npm/README.md](npm/README.md) for the package's supported platforms and beh
 
 | Download | Platform capability |
 | --- | --- |
-| [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/dormant-v0.2.0-beta.2-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |
-| [Linux x86_64 archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/dormant-v0.2.0-beta.2-linux-x86_64.tar.gz) | Native lifecycle operations on local ext4/tmpfs |
+| [Windows x86_64 ZIP](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.3/dormant-v0.2.0-beta.3-windows-x86_64.zip) | Native lifecycle operations on fixed local NTFS |
+| [Linux x86_64 archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.3/dormant-v0.2.0-beta.3-linux-x86_64.tar.gz) | Native lifecycle operations on local ext4/tmpfs |
 | [macOS Apple Silicon archive](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.1/dormant-v0.2.0-beta.1-macos-arm64.tar.gz) | Inspection, Git audit and visual themes |
-| [SHA256SUMS](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.2/SHA256SUMS) | Archive checksums |
+| [SHA256SUMS](https://github.com/udbhavnc7/dormant/releases/download/v0.2.0-beta.3/SHA256SUMS) | Archive checksums |
 
 Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/releases). Release assets contain the executable, this README and Apache license. No Rust installation or GitHub login is needed for public release downloads. Development builds are also available in Actions.
 
@@ -38,7 +44,7 @@ Download a native archive from [Releases](https://github.com/udbhavnc7/dormant/r
 
 Optional: double-click **INSTALL-DORMANT.cmd** to install for your Windows user, add a Start menu shortcut, and add `dormant` to your user PATH. Open a new terminal afterward. Installation does not need administrator access or download anything. If local PowerShell policy blocks the optional installer, use the portable launcher.
 
-The Windows and Linux downloads are v0.2.0-beta.2. macOS remains on the previous inspection-only beta.
+The Windows and Linux downloads are v0.2.0-beta.3. macOS remains on the previous inspection-only beta.
 
 After installing, open a new CMD window:
 
@@ -50,7 +56,7 @@ dormant add "C:\dev\my-project"
 
 **How to know it works:** after Sleep, `node_modules` disappears from the project folder; after Restore, it returns. Run your project's usual app command to check it starts. The Activity page records outcomes. The offline practice project supports this round trip; with Node installed, run `node index.js` in its folder to see `DORMANT practice works`. It intentionally cannot pass an npm reinstall check.
 
-**How to free disk space:** Sleep alone frees **0 B**. Choose **Check reinstall works** on the sleeping project (requires Node/npm and network), then separately choose **Free disk space (delete snapshot)**. Review the consequences and type the project ID to confirm deletion. Later restoration needs npm and network and can fail if matching packages become unavailable.
+**How to free disk space:** choose **Free space step by step** and follow the three reviews. Sleep alone frees **0 B**. You can also choose **Check reinstall works** on a sleeping project (requires Node/npm and network), then separately choose **Free disk space (delete snapshot)**. Review the consequences and type the project ID to confirm deletion. Later restoration needs npm and network and can fail if matching packages become unavailable.
 
 Use a fixed local NTFS drive for Windows lifecycle operations. If the project is on another drive, set `DORMANT_DATA_DIR` to a dedicated private directory on that drive, outside the project, before registering it. Stop your project's development server before sleeping it. A Unicode terminal at least 100 columns wide gives the best layout; `t` opens appearance settings and ASCII mode.
 
@@ -59,8 +65,8 @@ Use a fixed local NTFS drive for Windows lifecycle operations. If the project is
 Choose the archive matching your architecture, extract it, and run `./dormant`. For example on Linux x86_64:
 
 ```sh
-tar -xzf dormant-v0.2.0-beta.2-linux-x86_64.tar.gz
-cd dormant-v0.2.0-beta.2-linux-x86_64
+tar -xzf dormant-v0.2.0-beta.3-linux-x86_64.tar.gz
+cd dormant-v0.2.0-beta.3-linux-x86_64
 ./dormant
 # Optional: install into your own executable directory
 mkdir -p "$HOME/.local/bin"
@@ -101,6 +107,14 @@ Mutations require an interactive review. Reclaim requires typing the full projec
 | Other filesystems, workspaces, local dependencies, private registries | Inspection or explicit refusal |
 
 Linux mutation support requires `/proc`, pinned directory handles and collision-safe `renameat2`. Windows uses pinned ancestor handles, NTFS file identities, no-follow reparse checks, exclusive writer sharing and handle-based non-replacing rename/deletion. State uses an explicit Windows DACL allowing the current user and, where retained by the OS, privileged SYSTEM/Administrators (ordinary other users are refused). Junctions, cloud placeholders, alternate streams, hard links, removable/network drives and other filesystems are refused. Windows lacks an unprivileged directory fsync equivalent: journal reconciliation is required after an interrupted operation, and sudden power-loss durability is not guaranteed. Existing registrations made by v0.1.0 on Windows use a different identity format; inspect any existing state, then register in a fresh state root rather than editing the database. Native macOS mutation guards are not implemented. WSL projects need a supported Linux filesystem; a Windows-mounted project directory is not equivalent.
+
+## A calmer terminal workflow
+
+Press **Enter** to see actions relevant to the selected project. Type to filter, use the arrows to choose, and press Enter to open its review. Reviews explain what will happen before asking you to confirm. **Esc** goes back.
+
+The dashboard explains the project's current state and next step. Completion screens say what changed and how to verify it. **Activity** shows recorded outcomes; **Show technical details** is available when you need the underlying evidence.
+
+The animated welcome uses your selected theme. Choose **Replay welcome** from the actions menu to see it again. Press any key to skip it; reduced/off motion settings skip the automatic splash. Appearance settings offer eight scenes, ASCII, high contrast and motion controls.
 
 ## Terminal controls
 

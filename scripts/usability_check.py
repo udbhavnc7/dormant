@@ -1,4 +1,6 @@
 """Exercise real terminal reviews, cancellation, resizing and a disposable sleep/restore."""
+import codecs
+import re
 import fcntl
 import hashlib
 import json
@@ -33,16 +35,72 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
     process = subprocess.Popen([binary, '--no-splash'], stdin=slave, stdout=slave,
                                stderr=slave, env=env, cwd=scratch, close_fds=True)
     stream = bytearray()
+    # Ratatui paints changed cells, so a visible sentence need not occur as
+    # contiguous bytes. Reconstruct the screen instead of grepping ANSI output.
+    decoder = codecs.getincrementaldecoder('utf-8')('replace')
+    screen = [[' '] * 240 for _ in range(80)]
+    cursor = [0, 0]
+    pending = ''
+
+    def paint(data):
+        global pending
+        pending += decoder.decode(data)
+        while pending:
+            if pending.startswith('\x1b['):
+                match = re.match(r'\x1b\[([0-?]*)([ -/]*)([@-~])', pending)
+                if not match:
+                    return
+                parameters, _, command = match.groups()
+                values = [int(n or '0') for n in parameters.lstrip('?').split(';')]
+                if command in ('H', 'f'):
+                    cursor[:] = [(values[0] or 1) - 1,
+                                 (values[1] if len(values) > 1 and values[1] else 1) - 1]
+                elif command == 'J' and values[0] in (2, 3):
+                    for row in screen:
+                        row[:] = [' '] * len(row)
+                elif command == 'K':
+                    row, col = cursor
+                    if 0 <= row < len(screen):
+                        start, end = (0, col + 1) if values[0] == 1 else (col, 240)
+                        if values[0] == 2:
+                            start, end = 0, 240
+                        screen[row][max(0, start):min(240, end)] = [' '] * max(0, min(240, end) - max(0, start))
+                pending = pending[match.end():]
+                continue
+            if pending.startswith('\x1b]'):
+                end = pending.find('\x07')
+                if end < 0:
+                    return
+                pending = pending[end + 1:]
+                continue
+            if pending == '\x1b':
+                return
+            character, pending = pending[0], pending[1:]
+            if character == '\r':
+                cursor[1] = 0
+            elif character == '\n':
+                cursor[0] += 1
+            elif character >= ' ':
+                row, col = cursor
+                if 0 <= row < len(screen) and 0 <= col < 240:
+                    screen[row][col] = character
+                cursor[1] += 1
+
+    def visible():
+        return '\n'.join(''.join(row).rstrip() for row in screen)
+
 
     def wait_for(text):
         deadline = time.monotonic() + 8
-        while text not in stream:
+        while text.decode() not in visible():
             if process.poll() is not None:
                 raise RuntimeError('Terminal exited during the usability check')
             if time.monotonic() > deadline:
-                raise RuntimeError(f'Terminal did not show {text!r}; tail={bytes(stream[-1500:])!r}')
+                raise RuntimeError(f'Terminal did not show {text!r}; screen={visible()!r}')
             if select.select([master], [], [], 0.05)[0]:
-                stream.extend(os.read(master, 65536))
+                data = os.read(master, 65536)
+                stream.extend(data)
+                paint(data)
 
     def send(keys):
         stream.clear()
@@ -52,7 +110,9 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
         wait_for(b'complete')
         send(b'\r')
         wait_for(b'WHAT WOULD YOU LIKE TO DO?')
-        send(b'\x1b[200~sleep\x1b[201~\r')
+        send(b'\x1b[200~sleep\x1b[201~')
+        wait_for(b'sleep_')
+        send(b'\r')
         wait_for(b'PUT DEPENDENCIES TO SLEEP')
         assert (root / 'node_modules').is_dir(), 'Opening a review moved files'
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 40, 0, 0))

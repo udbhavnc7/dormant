@@ -20,6 +20,8 @@ arch = {"AMD64": "x86_64", "x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm
 name = f"dormant-{args.version}-{system}-{arch}"
 binary = Path("target/release") / ("dormant.exe" if system == "windows" else "dormant")
 files = [binary, Path("LICENSE"), Path("NOTICE"), Path("README.md")]
+if system == "windows":
+    files += [Path("START-DORMANT.cmd"), Path("INSTALL-DORMANT.cmd"), Path("install-windows.ps1")]
 out = Path("dist")
 out.mkdir(exist_ok=True)
 archive = out / (name + (".zip" if system == "windows" else ".tar.gz"))

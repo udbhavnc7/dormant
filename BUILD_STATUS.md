@@ -1,5 +1,20 @@
 # Verification status
 
+## v0.2.0-beta.3 guided terminal release
+
+Published [v0.2.0-beta.3](https://github.com/udbhavnc7/dormant/releases/tag/v0.2.0-beta.3) at exact source commit `61b2e507711050f3a40a845a8b37b1e8559330c7`. [Native release #7](https://github.com/udbhavnc7/dormant/actions/runs/52566725946) passed Windows and Linux formatting, Clippy, unit/regression tests, real public npm restoration, release builds, packaging and Windows installation checks. The release also contains `splash.svg`, `dashboard.svg` and `actions.svg`, exported from the actual terminal renderer.
+
+The Linux real-terminal journey verified pasted action filtering, review without mutation, blocked small-terminal confirmation, cancellation without mutation, sleep/restore with all six fixture files identical, successful exit, and restored terminal settings. New UI tests cover contextual actions, project identity throughout the guide, deterministic welcome rendering at multiple sizes, and visible resize guidance. An earlier core beta.3 candidate also passed Windows/Linux/macOS checks; later macOS runners were unavailable, so beta.3 ships Windows/Linux only.
+
+The tests exposed a genuine lock-lifetime race: Linux flock descriptions inherited during concurrent process creation could remain locked after the parent closed its handle. Project locks now explicitly unlock on guard drop. A deterministic duplicate-description regression verifies exclusion while held, immediate reacquisition after release, and that dropping an old inherited descriptor cannot release the next owner's lock. No concurrency or recovery guard was weakened. The real-terminal test also caught hidden resize guidance; small review windows now explain the minimum size and cancellation instead of presenting an unusable confirm hint.
+
+Archive SHA256 values:
+
+- Windows: `808b5d34cbd21d20735ca69e36dfca4c019fcb20fbb26697fddbd411f2cbab1c`
+- Linux: `5caa0095b98ffb415e9de3b8038a986ea05bdf08775cc7e91a5a004738d09849`
+
+The downloaded splash SVG matched its published SHA256 and was rendered for visual inspection. Full local Rust compilation remains blocked by uncached dependencies and crates.io DNS; native runner results above are the build evidence. macOS lifecycle operations, unsupported filesystems and multi-package workspaces remain unavailable. The wrapper is aligned to these exact beta.3 archives. [npm package #4](https://github.com/udbhavnc7/dormant/actions/runs/52574171706) passed archive verification, package assembly, global/local Windows and Linux installs with scripts disabled, both aliases, help/version, and local offline npm execution. The tested `dormanq-0.2.0-beta.3.tgz` and checksum are attached to the beta.3 release; tarball SHA256 is `2eb0695ba15c87a64c3b03da87de1a68e39b5d8eb5b907742417bc8d9116ed1f`. Registry publication was skipped and still needs owner authentication. Publishing instructions now target the tested beta.3 tarball.
+
 ## npm distribution: dormanq (registry publication pending)
 
 [npm package #2](https://github.com/udbhavnc7/dormant/actions/runs/52531359665) passed package assembly and Windows/Linux global and local npm installation at commit `37ec511f6101ac10549508ef1ab66c6be6147812`. Tests installed the real tarball with lifecycle scripts disabled, verified both `dormanq` and `dormant` command aliases, checked version/help, and launched through local offline `npm exec`. It bundles the checksum-verified Windows/Linux beta.2 executables with no install-time downloads, no Rust build and no JavaScript dependencies. Node launcher and Python archive-verification tests also passed locally.

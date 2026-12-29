@@ -161,27 +161,35 @@ fn stale_receipt_blocks_reclaim_but_historical_receipt_remains_usable() {
 }
 #[test]
 fn reclaim_interruptions_never_touch_protected_source() {
-    for phase in ["intent", "unlink", "purged", "purge-recorded"] {
-        let (_t, s, p) = setup();
-        sleep(&s, &p);
-        rehearse_fake(&s, &p.id, &Fake::default(), &AtomicBool::new(false)).unwrap();
-        assert!(
-            reclaim_fake(&s, &p.id, &Fake::default(), |at| if at == phase {
-                bail!("injected reclaim interruption")
+    for attempt in 0..20 {
+        for phase in ["intent", "unlink", "purged", "purge-recorded"] {
+            let (_t, s, p) = setup();
+            sleep(&s, &p);
+            rehearse_fake(&s, &p.id, &Fake::default(), &AtomicBool::new(false)).unwrap();
+            assert!(
+                reclaim_fake(&s, &p.id, &Fake::default(), |at| if at == phase {
+                    bail!("injected reclaim interruption")
+                } else {
+                    Ok(())
+                })
+                .is_err()
+            );
+            assert_eq!(
+                fs::read_to_string(p.root.join(".env")).unwrap(),
+                "fixture secret"
+            );
+            let recovered = lifecycle::recovery(&s, &p.id, true);
+            if phase == "purged" {
+                assert!(
+                    recovered.is_err(),
+                    "attempt {attempt}, phase {phase}: recovery unexpectedly succeeded"
+                );
             } else {
-                Ok(())
-            })
-            .is_err()
-        );
-        assert_eq!(
-            fs::read_to_string(p.root.join(".env")).unwrap(),
-            "fixture secret"
-        );
-        let recovered = lifecycle::recovery(&s, &p.id, true);
-        if phase == "purged" {
-            assert!(recovered.is_err());
-        } else {
-            assert!(recovered.is_ok());
+                assert!(
+                    recovered.is_ok(),
+                    "attempt {attempt}, phase {phase}: recovery failed: {recovered:?}"
+                );
+            }
         }
     }
 }

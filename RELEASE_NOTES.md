@@ -1,4 +1,9 @@
-# DORMANT: easier to start, easier to understand
+# DORMANT beta.3: a guided terminal workspace
+
+The welcome screen now has a centered wordmark over the animated theme. Press any key to skip it, or choose Replay welcome from actions. The action menu follows your project state, so resting projects offer Restore first and interrupted projects offer Repair.
+
+Choose **Free space step by step** to review resting, verifying a reinstall, and deleting the saved copy. Every step is explained and confirmed separately. Esc leaves the guide. Completion screens explain what changed and what to do next. Common failures include plain-language recovery advice; technical details remain available on demand. Small terminals must be enlarged before a file operation can be confirmed.
+
 
 Windows: download the Windows ZIP below, choose **Extract All**, then double-click **START-DORMANT.cmd**. No Rust or terminal commands needed. Optional **INSTALL-DORMANT.cmd** adds a Start menu shortcut and the `dormant` command for your Windows user. No administrator access is needed. If PowerShell policy blocks the optional installer, use the portable launcher.
 

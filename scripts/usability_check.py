@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='dormant-usability-') as scratch:
         wait_for(b'complete')
         send(b'\r')
         wait_for(b'WHAT WOULD YOU LIKE TO DO?')
-        send(b'sleep\r')
+        send(b'\x1b[200~sleep\x1b[201~\r')
         wait_for(b'PUT DEPENDENCIES TO SLEEP')
         assert (root / 'node_modules').is_dir(), 'Opening a review moved files'
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 40, 0, 0))

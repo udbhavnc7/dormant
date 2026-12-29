@@ -327,6 +327,24 @@ pub(crate) mod native {
             .context("Another operation holds the project lock")?;
         Ok(ProjectLock(file))
     }
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn dropping_lock_releases_inherited_file_description() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = Store::at(temporary.path().join("state")).unwrap();
+        let id = "p00000000000000000000000000000000";
+        let guard = lock(&store, id).unwrap();
+        // A duplicate shares the same flock description, as a forked child does.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(lock(&store, id).is_err());
+        drop(guard);
+        let next = lock(&store, id).unwrap();
+        assert!(lock(&store, id).is_err());
+        drop(inherited);
+        assert!(lock(&store, id).is_err());
+        drop(next);
+        assert!(lock(&store, id).is_ok());
+    }
     pub fn vault(store: &Store) -> Result<Dir> {
         let home = Dir::open(&store.home)?;
         home.private()?;

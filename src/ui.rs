@@ -97,7 +97,8 @@ impl Drop for Guard {
             io::stdout(),
             LeaveAlternateScreen,
             crossterm::cursor::Show,
-            event::DisableFocusChange
+            event::DisableFocusChange,
+            event::DisableBracketedPaste
         );
     }
 }
@@ -113,6 +114,9 @@ enum WorkerEvent {
 }
 #[derive(Default)]
 struct App {
+    guide_project: Option<String>,
+    info_next: Option<&'static str>,
+    operation_kind: String,
     command_palette: bool,
     command_query: String,
     command_index: usize,
@@ -155,9 +159,111 @@ struct App {
     review_scroll: u16,
 }
 impl App {
+    fn open_actions(&mut self) {
+        self.command_palette = true;
+        self.command_query.clear();
+        self.command_index = 0;
+    }
+    fn commands(&self) -> Vec<&'static str> {
+        let state = self.focused().map(|i| self.projects[i].state.as_str());
+        let mut available = match state {
+            None => vec!["Try a practice project", "Add project"],
+            Some("awake") => vec!["Put dependencies to sleep", "Free space step by step"],
+            Some("sleeping") => vec![
+                "Restore dependencies",
+                "Free space step by step",
+                "Check reinstall works",
+            ],
+            Some("rehearsed") => vec![
+                "Free disk space (delete snapshot)",
+                "Restore dependencies",
+                "Free space step by step",
+                "Check reinstall works",
+            ],
+            Some("regenerable") => vec!["Restore dependencies"],
+            _ => vec!["Repair interrupted operation"],
+        };
+        if state.is_some() {
+            available.extend([
+                "Show technical details",
+                "Add project",
+                "Try a practice project",
+                "Git details",
+            ]);
+        }
+        available.extend([
+            "Projects",
+            "Storage",
+            "Activity",
+            "Settings / themes",
+            "Replay welcome",
+            "Ambient",
+            "Pause motion",
+            "Help",
+        ]);
+        available
+            .into_iter()
+            .filter(|c| {
+                c.to_lowercase()
+                    .contains(&self.command_query.to_lowercase())
+            })
+            .collect()
+    }
+    fn open_guide(&mut self) {
+        self.review_scroll = 0;
+        let Some(index) = self.focused() else {
+            return;
+        };
+        let project = &self.projects[index];
+        if !crate::lifecycle::supported() {
+            self.info = Some("INSPECTION MODE\n\nThis platform can show projects and themes. Sleep, restore and space reclamation require supported Windows or Linux storage.\n\nEnter returns.".into());
+            return;
+        }
+        if project.root.join("PRACTICE.txt").is_file() {
+            self.info = Some("PRACTICE WITHOUT RISKING YOUR WORK\n\nThis tiny offline project teaches sleep and restore. Its made-up dependency cannot be downloaded from npm, so it cannot pass the space-saving reinstall check.\n\nTry Put dependencies to sleep, then Restore dependencies.\n\nEnter opens your actions.".into());
+            self.info_next = Some("actions");
+            return;
+        }
+        self.info_next = match project.state.as_str() {
+            "awake" => Some("sleep"),
+            "sleeping" => Some("rehearse"),
+            "rehearsed" => Some("reclaim"),
+            _ => None,
+        };
+        self.guide_project = self.info_next.map(|_| project.id.clone());
+        self.info = Some(format!(
+            "FREE SPACE, STEP BY STEP\n\n{}\n\n1. Put dependencies aside. You can restore them directly. This frees 0 B.\n2. Test an exact reinstall. Needs Node/npm, internet and temporary disk space.\n3. Review deletion of the saved copy. This is the step that frees space. Future restore needs npm and internet, and can fail if packages disappear.\n\nYour code, Git history, lockfile and secrets stay in place. Each step asks first. Esc stops the guide.\n\n{}",
+            safe_text(&project.root.display().to_string()),
+            if self.info_next.is_some() {
+                "Enter reviews the next step. Nothing runs yet."
+            } else {
+                "This project does not need this guide right now. Enter returns."
+            }
+        ));
+    }
+    fn continue_info(&mut self, store: &Store) {
+        self.info = None;
+        self.review_scroll = 0;
+        if let Some(next) = self.info_next.take() {
+            if next == "actions" {
+                self.open_actions();
+                return;
+            }
+            if let Some(id) = &self.guide_project {
+                if let Some(index) = self.projects.iter().position(|p| &p.id == id) {
+                    self.search.clear();
+                    self.selected = index;
+                } else {
+                    self.guide_project = None;
+                    return;
+                }
+            }
+            self.start_review(store, next);
+        }
+    }
     fn start_add(&mut self, store: &Store) {
         if self.job.is_some() {
-            self.status = "Wait for the current job before adding a root".into();
+            self.status = "Let the current step finish, then add another project".into();
             return;
         }
         let home = store.home.clone();
@@ -195,10 +301,21 @@ impl App {
                         safe_text(&root.display().to_string()),
                         serde_json::to_string_pretty(&crate::git::inspect(&root))?
                     ))
+                } else if kind == "details" {
+                    let store = Store::at(home)?;
+                    let project = store
+                        .projects()?
+                        .into_iter()
+                        .find(|p| p.root == root)
+                        .ok_or_else(|| anyhow::anyhow!("Project is no longer registered"))?;
+                    Ok(format!(
+                        "TECHNICAL DETAILS (READ ONLY)\n\n{}",
+                        serde_json::to_string_pretty(&scan::scan(&project))?
+                    ))
                 } else {
-                    Ok(serde_json::to_string_pretty(
+                    Ok(crate::onboarding::history_text(
                         &Store::at(home)?.history(None)?,
-                    )?)
+                    ))
                 }
             })()
             .map_err(|e| e.to_string());
@@ -215,7 +332,7 @@ impl App {
         let (tx, rx) = sync_channel(1);
         self.scan_id += 1;
         self.status = format!(
-            "Scan {} running · {} registered roots",
+            "Check {} running · {} projects",
             self.scan_id,
             projects.len()
         );
@@ -247,7 +364,7 @@ impl App {
         self.review_error = None;
         self.confirmation.clear();
         self.review_scroll = 0;
-        self.status = format!("Preparing {kind} review; no files will move before confirmation");
+        self.status = "Opening a review. Nothing runs until you confirm.".into();
         thread::spawn(move || {
             let result = Store::at(home)
                 .and_then(|s| crate::lifecycle::review(&s, &id, &kind))
@@ -261,6 +378,7 @@ impl App {
         };
         let home = store.home.clone();
         self.mutating = true;
+        self.operation_kind = plan.kind.clone();
         let cancel = self.cancellation.clone();
         cancel.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::npm::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -268,8 +386,8 @@ impl App {
         self.job = Some(rx);
         self.review = false;
         self.status = format!(
-            "{} running · {} · source and quarantine identities are pinned",
-            plan.kind, plan.snapshot.id
+            "{} | working on your reviewed project",
+            crate::onboarding::action_title(&plan.kind)
         );
         thread::spawn(move || {
             let opened = Store::at(home);
@@ -295,13 +413,15 @@ impl App {
         match result {
             Some(Ok(WorkerEvent::Added(result))) => {
                 self.job = None;
+                self.review_scroll = 0;
                 match result {
                     Ok(p) => {
                         if !self.projects.iter().any(|old| old.id == p.id) {
                             self.projects.push(p);
                         }
                         self.selected = self.projects.len().saturating_sub(1);
-                        self.info = Some("PROJECT ADDED\n\nNo project files have moved.\n\n1. Enter closes this message.\n2. Enter again opens actions.\n3. Choose Put dependencies to sleep to put node_modules aside.\n4. Choose Restore dependencies to bring it back.\n\nTo save disk space, first Check reinstall works, then Free disk space. Sleep itself frees 0 B.\n\nPractice project? Its synthetic dependency supports sleep/restore only. Run node index.js in its folder to verify the result.".into());
+                        self.info_next = Some("actions");
+                        self.info = Some("PROJECT ADDED\n\nNo project files have moved.\n\n1. Enter opens your project actions.\n3. Choose Put dependencies to sleep to put node_modules aside.\n4. Choose Restore dependencies to bring it back.\n\nTo save disk space, first Check reinstall works, then Free disk space. Sleep itself frees 0 B.\n\nPractice project? Its synthetic dependency supports sleep/restore only. Run node index.js in its folder to verify the result.".into());
                         self.start_scan();
                     }
                     Err(e) => {
@@ -334,6 +454,8 @@ impl App {
                         self.status = "Review ready · Enter confirms · Esc cancels".into();
                     }
                     Err(e) => {
+                        self.guide_project = None;
+                        self.info_next = None;
                         self.review_error = Some(e);
                         self.status = "Safety refusal · no files changed".into();
                     }
@@ -341,6 +463,7 @@ impl App {
             }
             Some(Ok(WorkerEvent::Finished(result, projects))) => {
                 self.job = None;
+                self.review_scroll = 0;
                 if !projects.is_empty() {
                     self.projects = projects;
                 }
@@ -354,28 +477,55 @@ impl App {
                             self.celebration = Some(Instant::now());
                             self.last_sleep = r.state == "sleeping";
                         }
+                        self.info_next =
+                            if self.guide_project.as_deref() == Some(r.project.as_str()) {
+                                match self.operation_kind.as_str() {
+                                    "sleep" => Some("rehearse"),
+                                    "rehearse" => Some("reclaim"),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                        let next = match self.info_next {
+                            Some("rehearse") => {
+                                "Enter reviews the reinstall check. It needs internet. Esc stops here; Restore remains available."
+                            }
+                            Some("reclaim") => {
+                                "Enter reviews deletion of the saved copy. Nothing is deleted until you type the project ID and confirm. Esc stops here."
+                            }
+                            _ => "Enter opens your project actions. Esc returns to the dashboard.",
+                        };
+                        if self.info_next.is_none() {
+                            self.guide_project = None;
+                            self.info_next = Some("actions");
+                        }
                         self.info = Some(format!(
-                            "ACTION COMPLETE: {}\n\n{}\n\nRecorded freed bytes: {}\n\nEnter returns to your projects. Enter again opens actions. See Activity for the recorded outcome.",
-                            r.state.to_uppercase(),
-                            match r.state.as_str() {
-                                "sleeping" =>
-                                    "Dependencies are stored privately. Choose Restore dependencies to undo. No space has been freed by sleeping.",
-                                "awake" =>
-                                    "Dependencies are back. Run your project's normal start command to check it works.",
-                                _ =>
-                                    "Review the operation history for the resulting snapshot state.",
-                            },
-                            r.freed_bytes
+                            "{}\n\n{}\n\nReported freed space (may be an estimate): {}\n\n{}",
+                            crate::onboarding::completion_title(&self.operation_kind),
+                            crate::onboarding::completion_message(&self.operation_kind),
+                            human(r.freed_bytes),
+                            next
                         ));
                         format!(
-                            "{} · snapshot {} · {} B freed",
-                            r.state, r.snapshot, r.freed_bytes
+                            "{} | {} reported freed",
+                            crate::onboarding::completion_title(&self.operation_kind),
+                            human(r.freed_bytes)
                         )
                     }
                     Err(e) => {
                         if e.contains("Recovery required") {
                             self.exit_recovery = true;
                         }
+                        self.guide_project = None;
+                        self.info_next = None;
+                        let issue = crate::onboarding::friendly_issue(&e);
+                        self.info = Some(format!(
+                            "OPERATION STOPPED\n\n{}\n\n{}\n\nSome steps may already be recorded. Use Repair interrupted operation if recovery is required. Conflicting files are kept.\n\nDetails: {}\n\nEnter returns.",
+                            issue.0,
+                            issue.1,
+                            safe_text(&e)
+                        ));
                         e
                     }
                 };
@@ -475,6 +625,9 @@ pub fn run(
         last_sleep: false,
         confirmation: String::new(),
         review_scroll: 0,
+        guide_project: None,
+        info_next: None,
+        operation_kind: String::new(),
         command_palette: false,
         command_query: String::new(),
         command_index: 0,
@@ -488,7 +641,12 @@ pub fn run(
     };
     enable_raw_mode()?;
     let _guard = Guard;
-    execute!(io::stdout(), EnterAlternateScreen, event::EnableFocusChange)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        event::EnableFocusChange,
+        event::EnableBracketedPaste
+    )?;
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
@@ -538,6 +696,17 @@ pub fn run(
         if matches!(event, Event::FocusGained) {
             app.focused = true;
         }
+        if let Event::Paste(text) = &event {
+            if app.adding {
+                let text = text.trim();
+                if text.contains(['\r', '\n']) {
+                    app.status = "Paste one project folder at a time".into();
+                } else {
+                    app.add_path.push_str(text);
+                }
+            }
+            continue;
+        }
         if let Event::Key(key) = event {
             if key.kind != KeyEventKind::Press {
                 continue;
@@ -547,9 +716,7 @@ pub fn run(
                 continue;
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
-                app.command_palette = true;
-                app.command_query.clear();
-                app.command_index = 0;
+                app.open_actions();
                 continue;
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -574,15 +741,15 @@ pub fn run(
                     }
                     KeyCode::Up => app.command_index = app.command_index.saturating_sub(1),
                     KeyCode::Down => {
-                        app.command_index = (app.command_index + 1)
-                            .min(commands(&app.command_query).len().saturating_sub(1))
+                        app.command_index =
+                            (app.command_index + 1).min(app.commands().len().saturating_sub(1))
                     }
                     KeyCode::Char(c) => {
                         app.command_query.push(c);
                         app.command_index = 0;
                     }
                     KeyCode::Enter => {
-                        if let Some(command) = commands(&app.command_query).get(app.command_index) {
+                        if let Some(command) = app.commands().get(app.command_index) {
                             app.command_palette = false;
                             dispatch(&mut app, store, config, command, time);
                         }
@@ -695,7 +862,12 @@ pub fn run(
             }
             if app.info.is_some() {
                 match key.code {
-                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.info = None,
+                    KeyCode::Enter => app.continue_info(store),
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        app.info = None;
+                        app.info_next = None;
+                        app.guide_project = None;
+                    }
                     KeyCode::Up => app.review_scroll = app.review_scroll.saturating_sub(1),
                     KeyCode::Down => app.review_scroll = app.review_scroll.saturating_add(1),
                     KeyCode::Char('t') => {
@@ -722,7 +894,12 @@ pub fn run(
                 continue;
             }
             if app.help {
-                app.help = false;
+                match key.code {
+                    KeyCode::Up => app.review_scroll = app.review_scroll.saturating_sub(1),
+                    KeyCode::Down => app.review_scroll = app.review_scroll.saturating_add(1),
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.help = false,
+                    _ => {}
+                }
                 continue;
             }
             if app.review {
@@ -730,8 +907,16 @@ pub fn run(
                     KeyCode::Esc => {
                         app.review = false;
                         app.plan = None;
+                        app.guide_project = None;
+                        app.info_next = None;
                     }
                     KeyCode::Enter => {
+                        let viewport = terminal.size()?;
+                        if !review_viewport_ok(viewport.width, viewport.height) {
+                            app.status =
+                                "Enlarge the terminal to at least 56 x 20 before confirming".into();
+                            continue;
+                        }
                         if app.job.is_none()
                             && app.plan.as_ref().is_some_and(|p| {
                                 p.kind != "reclaim" || app.confirmation == p.project.id
@@ -790,7 +975,10 @@ pub fn run(
                     }
                     app.paused = !app.paused;
                 }
-                KeyCode::Char('?') => app.help = true,
+                KeyCode::Char('?') => {
+                    app.help = true;
+                    app.review_scroll = 0;
+                }
                 KeyCode::Char('/') => app.searching = true,
                 KeyCode::Char('r') => app.start_scan(),
                 KeyCode::Down | KeyCode::Char('j') => {
@@ -799,17 +987,7 @@ pub fn run(
                 KeyCode::Up | KeyCode::Char('k') => app.selected = app.selected.saturating_sub(1),
                 KeyCode::Tab => app.page = (app.page + 1) % 3,
                 KeyCode::BackTab => app.page = (app.page + 2) % 3,
-                KeyCode::Enter => {
-                    app.command_palette = true;
-                    app.command_query.clear();
-                    app.command_index = match app.focused().map(|i| app.projects[i].state.as_str())
-                    {
-                        None => 1,
-                        Some("awake") => 2,
-                        Some("sleeping") => 3,
-                        _ => 6,
-                    };
-                }
+                KeyCode::Enter => app.open_actions(),
                 KeyCode::Char('i') => app.page = 0,
                 KeyCode::Char('s') => app.start_review(store, "sleep"),
                 KeyCode::Char('w') => app.start_review(store, "wake"),
@@ -818,7 +996,11 @@ pub fn run(
                 KeyCode::Char('g') => app.start_info(store, "git"),
                 KeyCode::Char('n') => {
                     app.adding = true;
-                    app.add_path.clear();
+                    app.add_path = std::env::current_dir()
+                        .ok()
+                        .filter(|p| p.join("package.json").is_file())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
                 }
                 _ => {}
             }
@@ -832,32 +1014,10 @@ pub fn run(
     }
     Ok(())
 }
-const COMMANDS: [&str; 15] = [
-    "Projects",
-    "Add project",
-    "Put dependencies to sleep",
-    "Restore dependencies",
-    "Check reinstall works",
-    "Free disk space (delete snapshot)",
-    "Repair interrupted operation",
-    "Storage",
-    "Activity",
-    "Settings / themes",
-    "Git details",
-    "Ambient",
-    "Pause motion",
-    "Help",
-    "Try a practice project",
-];
-fn commands(query: &str) -> Vec<&'static str> {
-    COMMANDS
-        .iter()
-        .filter(|c| c.to_lowercase().contains(&query.to_lowercase()))
-        .copied()
-        .collect()
-}
 fn dispatch(app: &mut App, store: &Store, config: &mut Config, command: &str, time: f64) {
     if command != "Settings / themes" {
+        app.guide_project = None;
+        app.info_next = None;
         app.review = false;
         app.info = None;
         app.adding = false;
@@ -867,6 +1027,9 @@ fn dispatch(app: &mut App, store: &Store, config: &mut Config, command: &str, ti
         }
     }
     match command {
+        "Free space step by step" => app.open_guide(),
+        "Show technical details" => app.start_info(store, "details"),
+        "Replay welcome" => app.splash = Some(Instant::now()),
         "Try a practice project" => {
             if app.job.is_some() {
                 app.status = "Wait for the current job to finish".into();
@@ -905,9 +1068,87 @@ fn dispatch(app: &mut App, store: &Store, config: &mut Config, command: &str, ti
             app.pause_time = time;
             app.paused = !app.paused;
         }
-        "Help" => app.help = true,
+        "Help" => {
+            app.help = true;
+            app.review_scroll = 0;
+        }
         _ => {}
     }
+}
+
+fn draw_splash(frame: &mut ratatui::Frame, a: &Appearance, elapsed: f64) {
+    use crate::scenes::Scene;
+    let area = frame.area();
+    let p = palette(&a.theme, a.high_contrast, a.no_color);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(p.bg).fg(p.text)),
+        area,
+    );
+    crate::scenes::ThemeScene(a).draw(
+        area,
+        elapsed,
+        a.seed,
+        crate::scenes::Signals {
+            growth: (elapsed / 1.4).clamp(0.0, 1.0),
+            ..Default::default()
+        },
+        frame.buffer_mut(),
+    );
+    let panel = center(area, 68, if area.height >= 24 { 18 } else { 12 });
+    frame.render_widget(Clear, panel);
+    frame.render_widget(
+        Block::bordered()
+            .border_style(Style::default().fg(p.accent))
+            .style(Style::default().bg(p.bg)),
+        panel,
+    );
+    let inner = panel.inner(ratatui::layout::Margin::new(2, 1));
+    let mut lines = vec![
+        Line::styled(
+            "A   Q U I E T E R   W O R K S P A C E",
+            Style::default().fg(p.muted),
+        ),
+        Line::raw(""),
+    ];
+    if inner.width >= 57 && inner.height >= 14 {
+        let wordmark = [
+            "DDDD   OOO  RRRR  M   M  AAA  N   N TTTTT",
+            "D   D O   O R   R MM MM A   A NN  N   T  ",
+            "D   D O   O RRRR  M M M AAAAA N N N   T  ",
+            "D   D O   O R  R  M   M A   A N  NN   T  ",
+            "DDDD   OOO  R   R M   M A   A N   N   T  ",
+        ];
+        lines.extend(wordmark.into_iter().map(|s| {
+            Line::styled(
+                s,
+                Style::default()
+                    .fg(if elapsed < 0.3 { p.muted } else { p.accent })
+                    .add_modifier(Modifier::BOLD),
+            )
+        }));
+    } else {
+        lines.push(Line::styled(
+            "D O R M A N T",
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "Let a project rest.",
+        Style::default().fg(p.text).add_modifier(Modifier::BOLD),
+    ));
+    if inner.height >= 11 {
+        lines.push(Line::styled(
+            "Keep the work that matters.",
+            Style::default().fg(p.muted),
+        ));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "Press any key to enter",
+        Style::default().fg(p.accent),
+    ));
+    frame.render_widget(Paragraph::new(lines).centered(), inner);
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
@@ -918,27 +1159,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         area,
     );
     if let Some(started) = app.splash {
-        use crate::scenes::Scene;
-        let elapsed = started.elapsed().as_secs_f64();
-        crate::scenes::ThemeScene(a).draw(
-            area,
-            elapsed,
-            a.seed,
-            crate::scenes::Signals {
-                growth: (elapsed / 1.7).clamp(0.0, 1.0),
-                ..Default::default()
-            },
-            frame.buffer_mut(),
-        );
-        if elapsed > 1.5 {
-            let name = Rect::new(area.x, area.y + area.height / 2, area.width, 3);
-            frame.render_widget(
-                Paragraph::new("D O R M A N T\nLet a project rest.")
-                    .centered()
-                    .style(Style::default().fg(p.text)),
-                name,
-            );
-        }
+        draw_splash(frame, a, started.elapsed().as_secs_f64());
         return;
     }
     if area.width < 40 || area.height < 12 {
@@ -1055,18 +1276,16 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         let modal = center(area, 64, 21);
         frame.render_widget(Clear, modal);
         let mut lines = vec![
-            Line::styled("COMMANDS", Style::default().fg(p.accent)),
-            Line::raw(format!("Search: {}_", safe_text(&app.command_query))),
+            Line::styled("WHAT WOULD YOU LIKE TO DO?", Style::default().fg(p.accent)),
+            Line::raw(format!(
+                "Type to filter: {}_",
+                safe_text(&app.command_query)
+            )),
             Line::raw(""),
         ];
         let visible = modal.height.saturating_sub(7) as usize;
         let first = app.command_index.saturating_sub(visible.saturating_sub(1));
-        for (i, command) in commands(&app.command_query)
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(visible)
-        {
+        for (i, command) in app.commands().iter().enumerate().skip(first).take(visible) {
             lines.push(Line::styled(
                 format!(
                     "{} {command}",
@@ -1088,7 +1307,8 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             modal,
         );
         frame.render_widget(
-            Paragraph::new(safe_text(&app.status)).style(Style::default().bg(p.bg).fg(p.muted)),
+            Paragraph::new("Arrows choose | Enter opens | Esc returns")
+                .style(Style::default().bg(p.bg).fg(p.muted)),
             Rect::new(
                 modal.x + 1,
                 modal.y + modal.height.saturating_sub(2),
@@ -1191,18 +1411,21 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
             .unwrap_or_else(|| "No project selected".into());
         let text = if let Some(plan) = &app.plan {
             format!(
-                "{} REVIEW\n\n{}\n\nSource: {}\nQuarantine: {}\n\nSelected: {}\n{}\nProtected: source · Git · lockfiles · secrets · other directories\n\n{}\n\nEnter continues with this reviewed action · Esc cancels · t themes",
+                "{}\n\n{}\n\n{}\n\nDependency file size: {}\nYour code, Git, lockfile and secrets stay protected.\n\nMORE INFORMATION (Up/Down scroll)\nProject folder: {}\nSaved copy: {}\n\n{}",
                 crate::onboarding::action_title(&plan.kind),
-                name,
+                safe_text(&plan.project.root.display().to_string()),
+                crate::onboarding::action_explanation(&plan.kind),
+                human(plan.snapshot.bytes),
                 safe_text(&plan.source.display().to_string()),
                 safe_text(&plan.quarantine.display().to_string()),
-                human(plan.snapshot.bytes),
-                crate::onboarding::action_explanation(&plan.kind),
                 plan.warnings.join("\n")
             )
         } else if let Some(error) = &app.review_error {
+            let issue = crate::onboarding::friendly_issue(error);
             format!(
-                "SAFETY REFUSAL\n\n{name}\n\n{}\n\nNo project files moved.\nEsc / Enter return · t themes",
+                "LET'S FIX THIS FIRST\n\n{name}\n\n{}\n\n{}\n\nNo files moved during this review.\n\nDetails: {}\n\nEsc / Enter returns",
+                issue.0,
+                issue.1,
                 safe_text(error)
             )
         } else {
@@ -1223,13 +1446,13 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
         );
         let footer = Rect::new(
             modal.x + 1,
-            modal.y + modal.height.saturating_sub(3),
+            modal.y + modal.height.saturating_sub(4),
             modal.width.saturating_sub(2),
-            2,
+            3,
         );
         let keys = if app.plan.as_ref().is_some_and(|p| p.kind == "reclaim") {
             format!(
-                "Type {}\n{}  Enter / Esc",
+                "Type this ID to delete the saved copy:\n{}\n{}_",
                 app.plan.as_ref().unwrap().project.id,
                 safe_text(&app.confirmation)
             )
@@ -1243,7 +1466,9 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
     } else if app.help {
         let modal = center(area, 80, 30);
         frame.render_widget(Clear, modal);
-        frame.render_widget(Paragraph::new("GET STARTED\n\nEnter opens actions; arrows choose; Enter selects.\n\n1. Press n and paste your npm project folder.\n2. Sleep puts dependencies aside (0 B freed).\n3. Restore puts them back. Run your app to check.\n4. To free space: check reinstall, then delete snapshot.\n\nKEYS\nj / k, ↑ / ↓    choose project\nTab / Shift+Tab  inspect · storage · activity\n/                filter projects\nr                read-only scan\ns / w            review sleep / wake\nt                preview and save appearance\na                full-screen ambient scene\np                freeze decoration\nEsc              return / clear search\nq / Ctrl+C       safe exit / cancel job\n\nAdd projects: dormant add <path>\nRecovery: dormant recover\nMutations require review and platform support.").block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
+        frame.render_widget(Paragraph::new("MAKE ROOM. KEEP YOUR WORK.\n\nEnter opens actions. Arrows choose. Enter opens a review; it does not skip the review. Esc goes back.\n\nNEW HERE?\nChoose Try a practice project from the actions menu. Learn sleep and restore on disposable offline files.\n\nYOUR OWN PROJECT\nPress n and paste the folder containing package.json and package-lock.json. Stop its development server before sleeping dependencies.\n\nWANT TO FREE SPACE?\nChoose Free space step by step. You will review moving dependencies, testing a reinstall, then deleting the saved copy. Only deletion frees space; restoring later needs matching npm tools and internet.\n\nWORKING AGAIN?\nChoose Restore dependencies. Run your app normally afterward to check it starts.\n\nSHORTCUTS\nn add | t themes | r check again | / filter\ns sleep | w restore | e reinstall check | d deletion review\nTab changes page | Ctrl+P opens actions | q quits\n\nUp/Down scroll this guide. Enter or Esc returns.")
+            .wrap(Wrap { trim: false }).scroll((app.review_scroll, 0))
+            .block(Block::bordered().padding(ratatui::widgets::Padding::uniform(1)).style(Style::default().bg(p.bg).fg(p.text))),modal);
     }
 }
 fn paint(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
@@ -1307,18 +1532,23 @@ pub fn export_review_svg(plan: &crate::lifecycle::Plan, a: &Appearance) -> Resul
     let backend = ratatui::backend::TestBackend::new(136, 42);
     let mut terminal = Terminal::new(backend)?;
     terminal.draw(|f| paint(f, &app, a, 0.0))?;
-    let buffer = terminal.backend().buffer();
+    Ok(buffer_svg(terminal.backend().buffer()))
+}
+
+fn buffer_svg(buffer: &Buffer) -> String {
     fn escape(s: &str) -> String {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     }
-    let mut svg = String::from(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1240\" height=\"700\" viewBox=\"0 0 1240 700\"><rect width=\"1240\" height=\"700\" fill=\"#100f14\"/><g font-family=\"DejaVu Sans Mono,monospace\" font-size=\"14\">",
+    let width = buffer.area.width as usize * 9 + 16;
+    let height = buffer.area.height as usize * 16 + 28;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\"><rect width=\"{width}\" height=\"{height}\" fill=\"#100f14\"/><g font-family=\"DejaVu Sans Mono,monospace\" font-size=\"14\">"
     );
-    for y in 0..42 {
-        for x in 0..136 {
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
             let cell = &buffer[(x, y)];
             if cell.symbol().trim().is_empty() {
                 continue;
@@ -1337,8 +1567,28 @@ pub fn export_review_svg(plan: &crate::lifecycle::Plan, a: &Appearance) -> Resul
         }
     }
     svg.push_str("</g></svg>");
-    Ok(svg)
+    svg
 }
+pub fn export_welcome_svg(screen: &str) -> Result<String> {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 36))?;
+    let app = App {
+        command_palette: screen == "actions",
+        ..Default::default()
+    };
+    terminal.draw(|f| {
+        if screen == "splash" {
+            draw_splash(f, &Appearance::default(), 1.0);
+        } else {
+            paint(f, &app, &Appearance::default(), 0.0);
+        }
+    })?;
+    Ok(buffer_svg(terminal.backend().buffer()))
+}
+
+fn review_viewport_ok(width: u16, height: u16) -> bool {
+    width >= 56 && height >= 20
+}
+
 fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
     let chunks = Layout::vertical([
         Constraint::Length(4),
@@ -1354,7 +1604,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
         )
     } else {
         format!(
-            "{} registered    /    {} inspected\n{} logical candidate bytes · 0 B reclaimable now",
+            "{} projects    /    {} checked\n{} in inspected dependencies · Enter for actions",
             app.projects.len(),
             app.reports.len(),
             human(bytes)
@@ -1387,13 +1637,13 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
         chunks[1],
     );
     if app.page == 1 {
-        frame.render_widget(Paragraph::new("STORAGE\n\nSleep moves generated files to quarantine.\nIt frees zero bytes.\n\nReclaim requires a successful restoration rehearsal and a separate irreversible confirmation.\n\nAllocated size: unknown\nShared caches: excluded\n\nUse dormant inspect <project> for snapshot evidence.").wrap(Wrap{trim:false}),chunks[2]);
+        frame.render_widget(Paragraph::new("HOW SPACE SAVING WORKS\n\n1. Rest dependencies: put node_modules aside. Frees 0 B.\n2. Check reinstall: verify an exact fresh npm install. Needs internet and temporary space.\n3. Remove the saved copy: review deletion and type the project ID. This frees space.\n\nPress Enter and choose Free space step by step. Your code stays in place.\n\nInspected sizes describe file contents, not guaranteed physical savings. Shared caches are not cleaned.").wrap(Wrap{trim:false}),chunks[2]);
         return;
     }
     if app.page == 2 {
         frame.render_widget(
             Paragraph::new(format!(
-                "ACTIVITY\n\n{}\n\n{}\n\nUse dormant history for durable operation records.",
+                "ACTIVITY\n\n{}\n\n{}\n\nPress Enter and choose Activity to read saved operation records.",
                 app.status,
                 app.log
                     .iter()
@@ -1439,7 +1689,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
                 "{} {}  ·  {}",
                 if position == app.selected { "›" } else { " " },
                 safe_text(&name),
-                project.state
+                crate::onboarding::state_label(&project.state)
             ),
             Style::default().fg(if position == app.selected {
                 p.accent
@@ -1452,13 +1702,14 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
     if let Some(index) = app.focused() {
         let project = &app.projects[index];
         let mut text = format!(
-            "{}\n{}\n\n",
+            "{}\n{}\n\nNEXT: {}\n\n",
             safe_text(&project.root.display().to_string()),
-            project.id
+            crate::onboarding::state_label(&project.state),
+            crate::onboarding::next_step(&project.state)
         );
         if let Some(report) = app.reports.iter().find(|r| r.project.id == project.id) {
             text.push_str(&format!(
-                "CANDIDATE  node_modules\nLogical size: {}\nAllocated size: unknown\n\n",
+                "PROJECT DEPENDENCIES\nLast inspected dependency size: {}\nSleep frees 0 B; deletion is separate.\n\n",
                 report
                     .logical_bytes
                     .map(human)
@@ -1472,7 +1723,7 @@ fn draw_content(frame: &mut ratatui::Frame, app: &App, area: Rect, p: Palette) {
             for b in &report.blockers {
                 text.push_str(&format!("• {}\n", safe_text(b)));
             }
-            text.push_str("\nWARNINGS\n");
+            text.push_str("\nBEFORE YOU CONTINUE\n");
             for w in &report.warnings {
                 text.push_str(&format!("• {}\n", safe_text(w)));
             }
@@ -1508,6 +1759,97 @@ fn human(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn project(state: &str) -> Project {
+        Project {
+            id: "p00000000000000000000000000000001".into(),
+            root: std::path::PathBuf::from("/example/project"),
+            identity: "fixture".into(),
+            state: state.into(),
+        }
+    }
+    #[test]
+    fn actions_fit_the_project_state_and_first_run_is_obvious() {
+        let app = App::default();
+        assert_eq!(app.commands()[0], "Try a practice project");
+        assert!(
+            !app.commands()
+                .contains(&"Free disk space (delete snapshot)")
+        );
+        for (state, first) in [
+            ("awake", "Put dependencies to sleep"),
+            ("sleeping", "Restore dependencies"),
+            ("rehearsed", "Free disk space (delete snapshot)"),
+            ("regenerable", "Restore dependencies"),
+            ("needs-recovery", "Repair interrupted operation"),
+        ] {
+            let app = App {
+                projects: vec![project(state)],
+                ..Default::default()
+            };
+            assert_eq!(app.commands()[0], first);
+            if state != "rehearsed" {
+                assert!(
+                    !app.commands()
+                        .contains(&"Free disk space (delete snapshot)")
+                );
+            }
+        }
+    }
+    #[test]
+    fn welcome_is_readable_clipped_and_repeatable_at_terminal_sizes() {
+        for (w, h) in [(120, 36), (80, 24), (56, 20), (40, 12), (12, 5)] {
+            for ascii in [false, true] {
+                let appearance = Appearance {
+                    glyphs: if ascii { "ascii" } else { "auto" }.into(),
+                    no_color: ascii,
+                    ..Default::default()
+                };
+                let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                terminal.draw(|f| draw_splash(f, &appearance, 1.0)).unwrap();
+                let first = terminal.backend().buffer().clone();
+                terminal.draw(|f| draw_splash(f, &appearance, 1.0)).unwrap();
+                assert_eq!(&first, terminal.backend().buffer());
+                let text = first.content.iter().map(|c| c.symbol()).collect::<String>();
+                if w >= 40 && h >= 12 {
+                    assert!(text.contains("Press any key to enter"));
+                }
+            }
+        }
+        assert!(!review_viewport_ok(40, 12));
+        assert!(!review_viewport_ok(80, 15));
+        assert!(review_viewport_ok(56, 20));
+    }
+    #[test]
+    fn guided_review_stays_on_the_original_project_without_moving_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::at(temp.path().join("state"))?;
+        let root = crate::onboarding::practice_root(&store.home)?;
+        std::fs::remove_file(root.join("PRACTICE.txt"))?;
+        let first = store.add(&root)?;
+        let second = store.add(&crate::onboarding::practice_root(&store.home)?)?;
+        let mut app = App {
+            projects: vec![first.clone(), second],
+            ..Default::default()
+        };
+        app.open_guide();
+        if !crate::lifecycle::supported() {
+            assert!(app.info_next.is_none());
+            return Ok(());
+        }
+        assert_eq!(app.info_next, Some("sleep"));
+        app.selected = 1;
+        app.continue_info(&store);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.job.is_some() && Instant::now() < deadline {
+            app.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let plan = app.plan.as_ref().expect("guided review should be ready");
+        assert_eq!(plan.project.id, first.id);
+        assert!(root.join("node_modules").is_dir());
+        assert!(crate::lifecycle::active(&store, &first.id)?.is_none());
+        Ok(())
+    }
     #[test]
     fn first_run_explains_actions_and_menu_survives_small_terminal() {
         for (w, h) in [(100, 36), (80, 24), (56, 20)] {

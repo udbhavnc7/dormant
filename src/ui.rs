@@ -697,13 +697,19 @@ pub fn run(
             app.focused = true;
         }
         if let Event::Paste(text) = &event {
-            if app.adding {
-                let text = text.trim();
-                if text.contains(['\r', '\n']) {
-                    app.status = "Paste one project folder at a time".into();
-                } else {
-                    app.add_path.push_str(text);
-                }
+            let text = text.trim();
+            if text.chars().any(char::is_control) {
+                app.status = "Paste a single line without control characters".into();
+            } else if app.command_palette {
+                app.command_query.extend(text.chars().take(256));
+                app.command_index = 0;
+            } else if app.adding {
+                app.add_path.push_str(text);
+            } else if app.review && app.plan.as_ref().is_some_and(|p| p.kind == "reclaim") {
+                app.confirmation.extend(
+                    text.chars()
+                        .take(64usize.saturating_sub(app.confirmation.len())),
+                );
             }
             continue;
         }

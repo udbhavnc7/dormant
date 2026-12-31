@@ -21,18 +21,23 @@ pub const NAMES: [&str; 8] = [
     "Indigo ridges",
     "River lights",
 ];
+pub(crate) fn matching_themes(query: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let query = query.to_lowercase();
+    IDS.into_iter().zip(NAMES).filter(move |(id, name)| {
+        query.is_empty() || format!("{id} {name}").to_lowercase().contains(&query)
+    })
+}
 pub fn next(current: &str, delta: isize, query: &str) -> String {
-    let matches: Vec<_> = IDS
-        .iter()
-        .enumerate()
-        .filter(|(i, id)| format!("{} {}", id, NAMES[*i]).contains(&query.to_lowercase()))
-        .map(|(_, id)| *id)
-        .collect();
+    let matches: Vec<_> = matching_themes(query).map(|(id, _)| id).collect();
     if matches.is_empty() {
         return current.into();
     }
-    let index = matches.iter().position(|id| *id == current).unwrap_or(0);
-    matches[(index as isize + delta).rem_euclid(matches.len() as isize) as usize].into()
+    let index = match matches.iter().position(|&id| id == current) {
+        Some(index) => (index as isize + delta).rem_euclid(matches.len() as isize) as usize,
+        None if delta < 0 => matches.len() - 1,
+        None => 0,
+    };
+    matches[index].into()
 }
 #[derive(Clone, Copy)]
 pub struct Signals {
@@ -430,6 +435,31 @@ impl Scene for ThemeScene<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn picker_matches_theme_ids_and_names_case_insensitively() {
+        for query in ["copper", "CoPpEr", "momiji", "MoMiJi"] {
+            assert_eq!(next("sakura", 1, query), "momiji", "{query}");
+            assert_eq!(next("sakura", -1, query), "momiji", "{query}");
+        }
+    }
+
+    #[test]
+    fn picker_enters_and_wraps_the_filtered_list_in_either_direction() {
+        // One match comes from a display name (Lantern path), the other from an ID.
+        let query = "antern";
+        assert_eq!(next("sakura", 1, query), "shrine");
+        assert_eq!(next("sakura", -1, query), "lanterns");
+        assert_eq!(next("shrine", 1, query), "lanterns");
+        assert_eq!(next("lanterns", 1, query), "shrine");
+        assert_eq!(next("shrine", -1, query), "lanterns");
+    }
+
+    #[test]
+    fn picker_keeps_the_current_theme_when_no_theme_matches() {
+        assert_eq!(next("bamboo", 1, "absent"), "bamboo");
+        assert_eq!(next("bamboo", -1, "absent"), "bamboo");
+    }
+
     #[test]
     fn all_scenes_are_distinct_and_repeatable() {
         let area = Rect::new(0, 0, 80, 24);

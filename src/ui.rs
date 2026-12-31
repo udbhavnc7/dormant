@@ -1337,26 +1337,21 @@ fn draw(frame: &mut ratatui::Frame, app: &App, a: &Appearance, time: f64) {
                 if app.theme_input { "_" } else { "" }
             )),
         ];
-        for (i, id) in crate::scenes::IDS.iter().enumerate() {
-            if modal.height < 23 && *id != a.theme {
+        for (id, name) in crate::scenes::matching_themes(&app.theme_query) {
+            if modal.height < 23 && id != a.theme {
                 continue;
             }
-            if format!("{} {}", id, crate::scenes::NAMES[i])
-                .to_lowercase()
-                .contains(&app.theme_query.to_lowercase())
-            {
-                lines.push(Line::raw(format!(
-                    "{} {:10}  {}  {}",
-                    if *id == a.theme { "›" } else { " " },
-                    id,
-                    crate::scenes::NAMES[i],
-                    if *id == app.saved_theme {
-                        "✓ Saved"
-                    } else {
-                        ""
-                    }
-                )));
-            }
+            lines.push(Line::raw(format!(
+                "{} {:10}  {}  {}",
+                if id == a.theme { "›" } else { " " },
+                id,
+                name,
+                if id == app.saved_theme {
+                    "✓ Saved"
+                } else {
+                    ""
+                }
+            )));
         }
         lines.extend(vec![
             Line::raw(""),

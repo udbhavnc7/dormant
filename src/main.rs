@@ -333,8 +333,15 @@ fn run(cli: Cli) -> Result<i32> {
         }
         None => {
             if cli.json {
+                use clap::CommandFactory;
+                let command = Cli::command();
+                let commands: Vec<_> = command
+                    .get_subcommands()
+                    .filter(|cmd| cmd.get_name() != "help" && !cmd.is_hide_set())
+                    .map(|cmd| cmd.get_name())
+                    .collect();
                 emit(
-                    &serde_json::json!({"schema":1,"commands":["add","scan","inspect","sleep","wake","rehearse","reclaim","recover","history","theme","ambient"],"hint":"Run dormant --help"}),
+                    &serde_json::json!({"schema":1,"commands":commands,"hint":"Run dormant --help"}),
                 )?;
                 return Ok(0);
             }
